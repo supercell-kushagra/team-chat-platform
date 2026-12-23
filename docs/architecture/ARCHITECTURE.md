@@ -1,0 +1,373 @@
+# Architecture: Team Chat Platform
+
+**Status:** Approved (2026-12-23).
+**Scope:** The high-level architecture: modules, data model outline, the message path, real-time delivery across two instances, presence, rate limiting, attachments, security, deployment and testing. Exact table columns, API contracts and frame formats are fixed in the slice that builds them and recorded in the handbook.
+**Product requirements:** [PRD.md](../product/PRD.md) (approved 2026-12-23). Section references like "PRD 5.3" point there.
+
+---
+
+## 1. Context
+
+A real-time team chat: workspaces, public and private channels, one-to-one direct messages, live delivery, typing indicators, online status, unread counts, attachments and search.
+
+The hard parts are the delivery guarantees (PRD 5):
+
+- A message is confirmed only after it is stored, and stored at most once even when the client retries.
+- Each conversation has one order, the same for everyone, with no gaps.
+- A client that misses live events, for any reason, finds out and fetches exactly what it missed.
+- Users connected to different app instances see each other's messages live.
+- Removing someone's access takes effect on live connections too, not only on the next request.
+
+The central design idea is: **PostgreSQL holds the truth, Redis only carries hints.** Every live event is a "something changed, here it is" hint. If a hint is lost, the client notices a gap in the change numbers and reads the truth from PostgreSQL. So no guarantee depends on Redis delivering anything.
+
+---
+
+## 2. Architectural style
+
+**Modular monolith**, as in project 1: one Spring Boot application, one PostgreSQL database, packages per module with ArchUnit-enforced dependency rules. The difference is that **two copies of the application run at once**, behind a load balancer, sharing PostgreSQL and Redis.
+
+```
+Browser (React SPA)
+   │  HTTPS: REST for every command (send, edit, read, upload…)
+   │  WebSocket /ws: server → client push only (plus heartbeat and typing)
+   ▼
+edge Caddy (HTTPS, shared with project 1)
+   ▼
+web: Caddy + built SPA ── /api, /ws ──▶ load-balanced across ─┬─▶ app-1 ─┐
+                                                              └─▶ app-2 ─┤
+                                                                         │
+           ┌──────────────────────────────┬─────────────────┬────────────┘
+           ▼                              ▼                 ▼
+   PostgreSQL (source of truth)   Redis (pub/sub,     S3-compatible store
+   messages, members, sessions,   presence, rate      (attachments)
+   read positions, search index   limits; nothing
+                                  that must survive)
+   Prometheus scrapes app-1 and app-2 ──▶ Grafana dashboard
+```
+
+Why not microservices: same reason as project 1. One developer, one database, invariants protected by single transactions. Running two instances already shows horizontal scaling, which is what a service split would be claimed to give.
+
+---
+
+## 3. Modules
+
+| Module | Owns (tables / Redis keys) | Responsibility |
+|---|---|---|
+| `identity` | `app_user`, Spring Session tables | Sign-up, sign-in, sessions, password hashing |
+| `workspace` | `workspace`, `workspace_member`, `invite` | Workspaces, roles, invite links, removing members |
+| `conversation` | `conversation`, `conversation_member` | Channels and DMs, membership, archive, read positions, unread counts |
+| `messaging` | `message` | Send, edit, delete, numbering, de-duplication, history, catch-up, search |
+| `attachment` | `attachment`, the object store bucket | Upload checks, storage, download links, clean-up |
+| `realtime` | Redis channel `chat:events`, `presence:*` keys | WebSocket endpoint, connection registry, Redis bridge, presence, typing |
+| `demo` | `demo_event` | Demo workspaces, sample teammates' scripted activity, 24-hour clean-up |
+| platform | (none) | Rate limiter (Redis), security config, metrics, clock, IDs |
+
+Rules, as in project 1:
+
+- Each table has one owning module. Other modules call its `api` package and refer to rows by ID only.
+- `realtime` depends on nothing business-related. Business modules publish events through a small `LiveEvents` interface in `realtime.api`, so the business code never touches WebSockets or Redis directly.
+- `messaging` asks `conversation.api` for membership and recipients. It never queries `conversation_member` itself.
+- ArchUnit tests enforce these rules.
+
+---
+
+## 4. Data model outline
+
+Primary keys are UUIDs generated in the application (as in project 1).
+
+```
+app_user            id, email (unique, case-insensitive), name, password_hash, is_demo
+workspace           id, name, owner_id, is_demo, created_at
+workspace_member    (workspace_id, user_id) PK, role OWNER|MEMBER
+invite              id, workspace_id, token_hash, expires_at, revoked_at
+conversation        id, workspace_id, kind CHANNEL|DM, name, is_private, archived_at,
+                    last_message_seq, last_change_seq,          ← the two counters (§5)
+                    dm_user_low, dm_user_high                   ← unique per workspace, DMs only
+conversation_member (conversation_id, user_id) PK, last_read_seq
+message             id, conversation_id, seq, change_seq, sender_id, client_message_id,
+                    body, edited_at, deleted_at, created_at, search_vector
+                    UNIQUE (conversation_id, seq)
+                    UNIQUE (sender_id, client_message_id)
+                    INDEX  (conversation_id, change_seq)
+attachment          id, uploader_id, conversation_id, message_id (null until sent),
+                    object_key, content_type, size_bytes, created_at
+demo_event          id, workspace_id, due_at, kind, payload
+```
+
+Notes:
+
+- Invite tokens are stored only as a hash, so a database leak doesn't leak working invite links.
+- A DM is found by its two users sorted by ID (`dm_user_low`, `dm_user_high`). Opening a DM twice is `INSERT … ON CONFLICT DO NOTHING` followed by a read, so two clicks at once still create one conversation.
+- `search_vector` is a generated column, `to_tsvector('simple', body)`, with a GIN index. The `simple` configuration doesn't apply English word stemming, which suits messages that mix Hindi and English.
+- A deleted message keeps its row (and its numbers) but its `body` is set to null, which also empties `search_vector`.
+
+---
+
+## 5. Numbering: one order, no gaps, no duplicates
+
+Each conversation keeps two counters on its own row:
+
+- `last_message_seq`: numbers **messages**: 1, 2, 3… Display order. Gapless (PRD 5.3).
+- `last_change_seq`: numbers **every change**: new message, edit, delete. The catch-up cursor (PRD 5.5).
+
+They differ because an edit or delete changes an old message without creating a new one. Display order uses `seq`. Catch-up uses `change_seq`: "give me every change after 41" returns new messages, edits and deletes in one ordered list.
+
+### Sending a message: one transaction
+
+```
+1. SELECT … FROM conversation WHERE id = ? FOR UPDATE      ← lock the conversation row
+2. existing = message WHERE sender_id = ? AND client_message_id = ?
+   if found → return it (a retry: nothing new happens)
+3. UPDATE conversation SET last_message_seq = last_message_seq + 1,
+                           last_change_seq  = last_change_seq  + 1
+4. INSERT message (seq, change_seq, …)
+5. UPDATE conversation_member SET last_read_seq = new seq  ← for the sender only (own messages never unread)
+6. recipients = member IDs of this conversation
+COMMIT → then publish the live event (§6)
+```
+
+Why this works:
+
+- **Gapless:** the counters change inside the same transaction as the insert. If anything fails, everything rolls back, the counters included. A PostgreSQL `SEQUENCE` is not used because it never rolls back and would leave gaps.
+- **Ordered:** the row lock queues concurrent senders in one conversation, so each gets the next number in turn. Different conversations don't block each other.
+- **No duplicates:** the retry check (step 2) happens while holding the lock. So two copies of the same request arriving at once are handled one after the other, and the second finds the first. The unique constraint on `(sender_id, client_message_id)` is the database backstop, as the CHECK constraints were in project 1.
+- **Cost:** one row per conversation is a hot spot. Sends into one channel are serialised. That is acceptable at chat speeds (people type slowly) and is measured in the load test (§13). If one channel ever became extremely busy, the next step would be numbering in batches. It won't be built without a measured need.
+
+Edit and delete take the same lock and bump only `last_change_seq`.
+
+---
+
+## 6. Real-time delivery
+
+### Commands over REST, pushes over WebSocket (decision D4)
+
+Everything a user *does* (send, edit, delete, mark read, upload) is a normal HTTPS request. It gets the same session, CSRF protection, validation, rate limiting and tests as any REST API. The response is the confirmation.
+
+The WebSocket carries only:
+
+- server → client: live events
+- client → server: heartbeats and "I'm typing"
+
+This keeps every write on one well-tested path, and makes the WebSocket simple enough to explain end to end. That is why **plain WebSocket** (Spring's `WebSocketHandler`, our own small JSON frames) was chosen over STOMP. STOMP adds subscriptions and its own broker. With two instances, its simple in-memory broker can't see the other instance, so we'd need an external broker relay or a custom bridge anyway.
+
+### One connection per tab, all of a workspace
+
+A tab opens one WebSocket for the workspace it's showing. It receives events for every conversation the user belongs to there, because the sidebar's unread counts need them. There's no per-channel subscription to manage.
+
+### The path of one message
+
+```
+app-1                                  Redis                      app-2
+POST /messages → transaction (§5) → COMMIT
+afterCommit: PUBLISH chat:events {recipients:[…], frame} ─────▶ both instances receive it
+                                                                 │
+each instance: for each recipient with a connection on THIS instance → send the frame
+```
+
+- **Every instance subscribes to one Redis channel** and drops events for users it has no connections for. That is simple and correct, and with two instances the waste is negligible. With many instances, the next step would be one Redis channel per workspace, subscribed only by instances holding a connection for it.
+- **The event carries its recipient list**, computed in the sending transaction. Instances don't need to cache memberships. A removed member is simply not in the next event's list (PRD 5.4).
+- **Publishing happens after commit**, never inside the transaction. A transaction that rolls back never announces anything.
+- **Redis pub/sub is fire-and-forget**: an instance that isn't listening at that moment misses the event. That's acceptable because of the next section. It's also the answer to "why not Kafka?": PostgreSQL already keeps the ordered log (`change_seq`), so a second durable log would add nothing.
+
+### Missed events are always detected (PRD 5.5)
+
+The client keeps, per open conversation, the last `change_seq` it applied.
+
+- **Gap:** an event arrives with `change_seq` higher than last + 1 → the client calls `GET /conversations/{id}/changes?after=last` and applies the result in order.
+- **Duplicate or old:** `change_seq` ≤ last → ignored. This makes delivery "at least once" on the wire and "exactly once" on screen (PRD 5.2).
+- **Reconnect:** the client first opens the WebSocket and *buffers* live events, then fetches changes, then applies the buffer. Fetching first and connecting second would lose anything sent in between.
+- **Away too long:** more than 500 changes → the server says so, and the client reloads the latest page.
+- **Instance lost Redis:** when an instance's Redis subscription reconnects, it sends a `resync` frame to all its clients. They run the reconnect catch-up for their open conversation and refresh the sidebar.
+- **Publish failed:** the message is committed and confirmed anyway. Others pick it up at their next event (gap detected), reconnect or resync. A metric counts failed publishes.
+
+History pages use **keyset pagination**: `WHERE seq < :before ORDER BY seq DESC LIMIT 50`, never `OFFSET`. That stays fast however deep you scroll, and new messages arriving don't shift the pages.
+
+### Slow clients
+
+Each connection is wrapped in Spring's `ConcurrentWebSocketSessionDecorator` with a send-time limit and a buffer limit. A client too slow to keep up is disconnected instead of slowing the instance. It reconnects and catches up like anyone else.
+
+### Two instances and failover (PRD 5.6)
+
+- The project's web Caddy load-balances `/api` and `/ws` across `app-1` and `app-2` with health checks. No sticky sessions are needed: sessions are in PostgreSQL and every instance can serve every user.
+- Stopping an instance: graceful shutdown finishes in-flight requests and closes WebSockets with code 1012 ("service restart").
+- Clients reconnect with exponential backoff and jitter (1 s, doubling, up to 30 s, randomised), land on the other instance, and catch up.
+
+---
+
+## 7. Read positions and unread counts
+
+- `last_read_seq` per member and conversation. Marking read is `UPDATE … SET last_read_seq = GREATEST(last_read_seq, :seq)`. Two tabs sending read marks out of order can never move it backwards.
+- Unread count = messages after `last_read_seq`, not deleted, not sent by you. It's computed when the sidebar loads (indexed, capped at "99+"). Live events then adjust counts on the client.
+- Marking read publishes a `read.updated` event to the same user's other tabs (PRD 3.7).
+
+---
+
+## 8. Presence and typing (Redis only)
+
+### Online status
+
+- Each tab sends a heartbeat every 20 seconds. The instance runs `ZADD presence:{workspaceId} <now> <userId>`.
+- **Online** = heartbeat in the last 60 seconds. Multiple tabs, on either instance, simply keep the same entry fresh.
+- **Who announces "came online"?** `ZADD` reports whether the user was newly added. Only the instance whose `ZADD` added them publishes the event. Several tabs at once still produce one announcement.
+- **Who announces "went offline"?** Each instance sweeps every 15 seconds: find entries older than 60 seconds, `ZREM` each. `ZREM` returns 1 only to the instance that actually removed it, and only that instance publishes "offline". This is atomic in Redis, so the two instances never both announce it.
+- So "offline" shows 60–75 seconds after the last tab closes, which is within the PRD's range (question 6).
+
+### Typing
+
+- The client sends "typing" at most once every 3 seconds while keys are pressed. The instance publishes it to the conversation's members. Clients hide it after 5 seconds without another one. It is never stored.
+- Recipients come from a short-lived in-memory cache of conversation members (a few seconds), because typing is frequent and losing one is harmless. Messages never use this cache (§6).
+
+Redis runs without persistence. A Redis restart loses only presence (rebuilt by the next heartbeats) and rate-limit counters (they start fresh).
+
+---
+
+## 9. Rate limiting
+
+- **Token bucket per user and action, in Redis**, run as one Lua script, so the read-check-update is atomic and both instances share the bucket. Example: the send bucket holds 10 tokens and refills 1 per second. A burst of 10 is allowed, then one per second.
+- The script returns "allowed" or "retry after N ms". The API returns `429` with a `Retry-After` header.
+- Why Redis and not in memory: with two instances, per-instance counters let a user send twice the limit by alternating instances. Drill in PRD 7 proves it.
+- Why a token bucket and not a fixed window: a fixed window ("10 per clock minute") lets 20 through around a window boundary. The bucket has no boundary.
+- **If Redis is down:** messages are not blocked (PRD 5.1: sending must still work). Each instance falls back to an in-memory bucket, so limits are looser but still present, and a metric counts the fallbacks. Sign-in attempts use the same fallback.
+
+---
+
+## 10. Attachments
+
+- **Upload goes through the app** (PRD 3.8, amended): `POST /attachments` with the file. The app checks size and reads the first bytes to confirm the real type (PNG, JPEG, WebP, GIF, PDF), and only then streams it to the object store. Presigned uploads were considered and rejected: the file would be stored before its bytes could be checked. At 5 MB per file the extra traffic through the app is acceptable.
+- **Download is a presigned GET URL**, valid for 5 minutes, issued only after a membership check. The browser fetches the file directly from the object store, through a path on the same site (the web Caddy routes `/files/*` to the store and keeps the `Host` header, so the signature still matches).
+- An upload is attached to a message when the message is sent. Uploads not attached within 1 hour, and files of deleted messages, are removed by a scheduled clean-up.
+- **Object store:** a self-hosted S3-compatible server in Docker, used only through the AWS SDK's S3 client. The same code would work with AWS S3 by changing the endpoint and keys. Which server (Garage, SeaweedFS or MinIO) is chosen in the attachments slice. The test is that it runs on ARM, supports presigned GET, and fits in about 128 MB of memory.
+
+---
+
+## 11. Background jobs on two instances
+
+Both instances run the same scheduled jobs, so each job must be safe when both run it at once:
+
+| Job | Every | Made safe by |
+|---|---|---|
+| Presence sweep | 15 s | `ZREM` result: only one instance wins each removal (§8) |
+| Demo activity (sample teammates reply and type) | 2 s | Due rows claimed with `SELECT … FOR UPDATE SKIP LOCKED`: each instance takes different rows, none is done twice |
+| Demo workspace clean-up (24 h) | 10 min | Same `SKIP LOCKED` claim per workspace |
+| Unattached-upload clean-up | 15 min | Same `SKIP LOCKED` claim |
+
+`SKIP LOCKED` is new compared with project 1, which used an advisory lock so that only one instance did all the work. Here both instances share the work.
+
+---
+
+## 12. Security
+
+- **Sessions:** Spring Session JDBC, HttpOnly + Secure + SameSite cookie, CSRF on every REST write, session ID changed at sign-in, same response for unknown email and wrong password. All the same as project 1.
+- **WebSocket handshake:** it is a normal HTTP request, so the session cookie authenticates it. Browsers don't apply CSRF tokens to WebSocket handshakes, and a malicious site *can* open a WebSocket to us with the user's cookie ("cross-site WebSocket hijacking"). So the server **accepts the handshake only when the `Origin` header is our own site**. A test proves a foreign origin is refused.
+- **Session end:** signing out publishes an event that closes that session's sockets on whichever instance holds them. Each instance also re-checks its connections' sessions every few minutes and closes any that have expired.
+- **Authorisation on every path:** history, catch-up, search, attachment links and live events all check current membership. Another workspace's or private channel's resources are 404 (PRD 5.4).
+- **Message text is never HTML:** React renders text, and links are built from detected URLs with `rel="noopener noreferrer"`. No `dangerouslySetInnerHTML`.
+- **Uploads:** size and real type are checked server-side, files are served with their checked content type, and `Content-Disposition: attachment` is used for PDFs.
+- **Secrets:** server environment and GitHub secrets only, as in project 1.
+
+---
+
+## 13. Observability and load testing
+
+- **Metrics:** Micrometer with a Prometheus endpoint on a separate management port that is only reachable inside the project's Docker network. Custom metrics:
+  - `chat_ws_connections` (per instance)
+  - `chat_messages_sent_total`
+  - `chat_delivery_latency_seconds` (time from commit to frame sent, measured on the receiving instance)
+  - `chat_redis_publish_failures_total`
+  - `chat_rate_limited_total` (by action)
+  - `chat_ratelimit_fallback_total`
+  - `chat_ws_reconnects_total`
+  - plus Spring's own HTTP, database-pool and JVM metrics.
+- **Prometheus** (7-day retention) and **Grafana** with the dashboard stored as a file in the repository. Grafana is not public. It's reached through an SSH tunnel, and screenshots go in the README.
+- **Logs:** one line per request and per connection event, with request or connection ID and user ID. Never message text.
+- **Load test (k6):** scripts live in the repository and run from the developer's laptop against the real server. Results are written into the handbook with the exact setup, so every resume number comes from there (PRD 6.4).
+
+---
+
+## 14. Testing strategy
+
+- **Unit tests** for pure logic: token bucket maths, gap detection rules, unread-count rules.
+- **Integration tests** with Testcontainers PostgreSQL and Redis:
+  - numbering under concurrency: 50 parallel sends give exactly 1–50
+  - duplicate client message ID, sent at the same time
+  - catch-up returns exactly the changes after N, edits and deletes included
+  - membership checks on every read path
+  - rate limit at the boundary
+- **WebSocket tests** against a real server on a random port (project 1's Bug 2 lesson):
+  - live delivery
+  - foreign-origin handshake refused
+  - removed member's socket stops receiving
+  - slow-client disconnect
+- **Two-instance test:** two application contexts in one test, on different ports, sharing the same containers. A message sent through instance A arrives on a socket connected to instance B. The rate limit holds across both.
+- **Failure tests:** Redis stopped mid-test (sending still works, live push resumes later); instance stopped (client catches up on the other).
+- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect), which is where client-side bugs would hide.
+- Every guarantee in PRD 7 has its "break it" drill recorded in the study guide.
+
+---
+
+## 15. Deployment
+
+```
+Internet ──443──▶ edge Caddy (shared, /srv/edge) ── "edge" network ──▶ team-chat-web
+team-chat-web: Caddy + SPA; /api and /ws ──▶ app-1, app-2 (load-balanced); /files/* ──▶ object store
+internal network: app-1, app-2, postgres, redis, object store, prometheus, grafana
+```
+
+- Same server as project 1, own directory `/srv/team-chat`, own Docker network, own PostgreSQL container. Only the edge Caddy publishes ports.
+- The edge Caddyfile (kept in project 1's repository) gets a block for `chat.kushagrarawat.dev`. DNS needs one `A` record for `chat` (done by the developer at Porkbun).
+- Memory limits (about 2.3 GB in total; 6.2 GB was free on 2026-12-23):
+
+  | Container | Limit |
+  |---|---|
+  | app-1, app-2 | 640 MB each |
+  | PostgreSQL | 384 MB |
+  | Prometheus | 256 MB |
+  | Grafana | 192 MB |
+  | Redis | 128 MB |
+  | object store | 128 MB |
+  | web | 64 MB |
+
+- **CI/CD** as in project 1: tests on every push; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
+- **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy.
+
+---
+
+## 16. Deliberately not used
+
+Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an external message broker, sticky sessions, JWT, Kubernetes, microservices, a separate search engine, and Redis persistence.
+
+---
+
+## 17. Decisions
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | Modular monolith, run as two instances sharing PostgreSQL and Redis | Proposed |
+| D2 | PostgreSQL is the source of truth; Redis holds nothing that must survive | Proposed |
+| D3 | Two counters per conversation, changed under the conversation row lock in the send transaction | Proposed |
+| D4 | REST for all commands; plain WebSocket only for push, heartbeat and typing | Proposed |
+| D5 | One Redis pub/sub channel; events carry their recipient list; publish after commit | Proposed |
+| D6 | Gap detection on `change_seq` plus catch-up endpoint; connect-then-fetch on reconnect | Proposed |
+| D7 | Presence in a Redis sorted set; atomic `ZADD`/`ZREM` results decide who announces | Proposed |
+| D8 | Token bucket in Redis via Lua; in-memory fallback when Redis is down | Proposed |
+| D9 | Uploads through the app (checked before stored); downloads by presigned GET | Proposed (amends PRD 3.8) |
+| D10 | Scheduled jobs shared across instances with `FOR UPDATE SKIP LOCKED` | Proposed |
+| D11 | WebSocket handshake accepted only from our own origin | Proposed |
+| D12 | `simple` text-search configuration for mixed Hindi–English messages | Proposed |
+| D13 | Object-store server chosen in the attachments slice (ARM, presigned GET, ~128 MB) | *Deferred* |
+| D14 | Frontend state library and exact frame formats chosen in their slices | *Deferred* |
+
+---
+
+## 18. Build order
+
+1. Skeleton: build, local Compose (PostgreSQL, Redis), migrations, sign-up and sign-in, CI, ArchUnit rules.
+2. Workspaces, invites, channels, DMs, membership; sending and history over REST with numbering and de-duplication (§5).
+3. WebSocket on one instance: live events, gap detection, catch-up, reconnect.
+4. Redis bridge and two instances; failover; deploy the stack to `chat.kushagrarawat.dev`.
+5. Read positions and unread counts, typing, presence, rate limits.
+6. Attachments, search.
+7. Demo workspaces and sample activity; metrics and Grafana; k6 load test.
+8. Handbook, study guide, podcast episodes.
+
+Each step ends with its tests run and the results reported.

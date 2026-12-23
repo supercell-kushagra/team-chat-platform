@@ -1,0 +1,37 @@
+# Local development infrastructure. The backend itself runs from the IDE or `./mvnw spring-boot:run`.
+#   docker compose -f infrastructure/compose.local.yaml up -d
+# Host ports differ from project 1 (15432) so both projects can run at the same time.
+# Image versions match the Testcontainers images used by the backend tests.
+name: chat-local
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: chat
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: chat
+    ports:
+      - "25432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    # Redis holds nothing that must survive (ARCHITECTURE §8), so persistence is off.
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "26379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

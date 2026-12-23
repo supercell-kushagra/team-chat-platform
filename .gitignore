@@ -1,0 +1,18 @@
+# Private project-management and AI-assisted development guidance
+/AGENTS.md
+/CLAUDE.md
+/docs/engineering/PROJECT_HANDBOOK.md
+/docs/engineering/STUDY_GUIDE.md
+
+# Internal product requirements remain private unless explicitly approved
+/docs/product/PRD.md
+
+# Keep documentation directories traversable so public docs remain trackable
+!/docs/
+!/docs/**/
+
+# Environment files holding real secrets (examples end in .example and are committed)
+.env
+release.env
+
+.DS_Store

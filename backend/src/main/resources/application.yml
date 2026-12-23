@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: team-chat
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:25432/chat}
+    username: ${DB_USERNAME:chat}
+    password: ${DB_PASSWORD:chat}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+  session:
+    timeout: 8h
+    jdbc:
+      # Session tables are created by Flyway (V1), never by Spring Session.
+      initialize-schema: never
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  # Running behind Caddy: trust X-Forwarded-* so redirects and secure cookies are correct.
+  forward-headers-strategy: framework
+  # Finish in-flight requests before stopping, so a deploy of one instance doesn't fail them
+  # (ARCHITECTURE §6, two instances and failover).
+  shutdown: graceful
+  servlet:
+    session:
+      cookie:
+        name: SESSION
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
