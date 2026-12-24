@@ -3,16 +3,19 @@ package com.teamchat.platform;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import com.jayway.jsonpath.JsonPath;
 
 import jakarta.servlet.http.Cookie;
 
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 /**
@@ -81,6 +84,22 @@ public final class TestApi {
         return mvc.perform(withSession(MockMvcRequestBuilders.delete(url, vars).with(csrf()), user));
     }
 
+    public ResultActions upload(TestUser user, UUID conversationId, String fileName, byte[] content) throws Exception {
+        // The claimed type is always PNG: the server must not believe it.
+        var file = new MockMultipartFile("file", fileName, "image/png", content);
+        return mvc.perform(withSession(MockMvcRequestBuilders
+                .multipart("/api/conversations/{id}/attachments", conversationId).file(file).with(csrf()), user));
+    }
+
+    /** Sends a message with files uploaded before. */
+    public ResultActions sendWithFiles(TestUser sender, UUID conversationId, UUID clientMessageId, String body,
+                                       List<UUID> attachmentIds) throws Exception {
+        String ids = attachmentIds.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(","));
+        return post(sender, "/api/conversations/{id}/messages", """
+                {"clientMessageId": "%s", "body": "%s", "attachmentIds": [%s]}
+                """.formatted(clientMessageId, body, ids), conversationId);
+    }
+
     /** Reads one value from a JSON response. */
     public static <T> T read(ResultActions result, String path) throws Exception {
         return JsonPath.read(result.andReturn().getResponse().getContentAsString(), path);
@@ -90,7 +109,7 @@ public final class TestApi {
         return UUID.fromString(read(result, path));
     }
 
-    private static MockHttpServletRequestBuilder withSession(MockHttpServletRequestBuilder request, TestUser user) {
+    private static <B extends AbstractMockHttpServletRequestBuilder<B>> B withSession(B request, TestUser user) {
         return user == null ? request : request.cookie(user.session());
     }
 

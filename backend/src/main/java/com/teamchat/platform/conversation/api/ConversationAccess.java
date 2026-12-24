@@ -51,6 +51,12 @@ public interface ConversationAccess {
      */
     List<UUID> memberIds(UUID conversationId);
 
+    /**
+     * Every conversation of the workspace this user can read now, archived ones included: where search
+     * may look. 404 if they aren't in the workspace.
+     */
+    List<UUID> readableConversationIds(UUID workspaceId, UUID userId);
+
     /** Moves the user's read position forward to {@code seq}. Never moves it back. */
     void markReadUpTo(UUID conversationId, UUID userId, long seq);
 }

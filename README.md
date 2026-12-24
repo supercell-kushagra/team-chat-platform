@@ -7,17 +7,18 @@ The focus is delivery guarantees that hold across two app instances: a confirmed
 lost, never duplicated and appears in the same order for everyone, and a client that drops its
 connection catches up on exactly what it missed. See [the architecture](docs/architecture/ARCHITECTURE.md).
 
-**Status:** in development. Steps 1–5 of 8 are done: accounts and sessions; workspaces, invite links,
+**Status:** in development. Steps 1–6 of 8 are done: accounts and sessions; workspaces, invite links,
 public and private channels, direct messages, and sending, editing and deleting messages with gapless
 numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
 disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover;
-unread counts, typing indicators, online status, and rate limits shared by both instances.
+unread counts, typing indicators, online status, and rate limits shared by both instances; image and
+PDF attachments in an S3-compatible store with short-lived download links; and full-text search.
 The deployment is prepared
-([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet. Attachments and search are next.
+([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet. The demo, metrics and load test are next.
 
 ## Stack
 
-Java 21 · Spring Boot · Spring Security · PostgreSQL · Flyway · Redis · WebSocket ·
+Java 21 · Spring Boot · Spring Security · PostgreSQL · Flyway · Redis · WebSocket · Garage (S3) ·
 React · TypeScript · Tailwind CSS · Docker Compose · Testcontainers · GitHub Actions
 
 ## Run locally
@@ -25,7 +26,7 @@ React · TypeScript · Tailwind CSS · Docker Compose · Testcontainers · GitHu
 Requires Java 21, Node 26 and Docker.
 
 ```bash
-docker compose -f infrastructure/compose.local.yaml up -d   # PostgreSQL and Redis
+docker compose -f infrastructure/compose.local.yaml up -d   # PostgreSQL, Redis, file store
 cd backend && ./mvnw spring-boot:run                          # API on http://localhost:8080
 cd frontend && npm install && npm run dev                     # app on http://localhost:5173
 ```
@@ -37,8 +38,8 @@ each instance in turn while two people chat, then verifies that no confirmed mes
 repeated or misnumbered:
 
 ```bash
-export IMAGE_TAG=local DB_PASSWORD=local-only
-docker compose -f infrastructure/compose.prod.yaml -f infrastructure/compose.stack.yaml up -d --build --wait
+docker compose --env-file infrastructure/.env.stack \
+  -f infrastructure/compose.prod.yaml -f infrastructure/compose.stack.yaml up -d --build --wait
 node infrastructure/failover-check.mjs
 ```
 

@@ -3,6 +3,7 @@ package com.teamchat.platform.messaging;
 import java.util.List;
 import java.util.UUID;
 
+import com.teamchat.platform.attachment.api.MessageAttachments;
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
@@ -35,7 +36,13 @@ class MessageController {
     private static final String HAS_TEXT = "(?s).*\\S.*";
 
     record SendRequest(@NotNull UUID clientMessageId,
-                       @NotNull @Size(min = 1, max = 4000) @Pattern(regexp = HAS_TEXT) String body) {
+                       @NotNull @Size(min = 1, max = 4000) @Pattern(regexp = HAS_TEXT) String body,
+                       @Size(max = MessageAttachments.MAX_PER_MESSAGE) List<@NotNull UUID> attachmentIds) {
+
+        /** Optional: absent means none. */
+        SendRequest {
+            attachmentIds = attachmentIds == null ? List.of() : attachmentIds;
+        }
     }
 
     record EditRequest(@NotNull @Size(min = 1, max = 4000) @Pattern(regexp = HAS_TEXT) String body) {
@@ -63,9 +70,10 @@ class MessageController {
                                          @PathVariable UUID conversationId,
                                          @Valid @RequestBody SendRequest request) {
         rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
-        var result = messages.send(conversationId, user.id(), request.clientMessageId(), request.body());
+        var result = messages.send(conversationId, user.id(), request.clientMessageId(), request.body(),
+                request.attachmentIds());
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
-                .body(MessageView.of(result.message()));
+                .body(result.message());
     }
 
     @GetMapping
@@ -73,7 +81,7 @@ class MessageController {
                          @RequestParam(required = false) Long before,
                          @RequestParam(defaultValue = "50") int limit) {
         var page = messages.history(conversationId, user.id(), before, limit);
-        return new PageResponse(page.messages().stream().map(MessageView::of).toList(), page.hasMore(),
+        return new PageResponse(page.messages(), page.hasMore(),
                 page.lastChangeSeq());
     }
 
@@ -85,7 +93,7 @@ class MessageController {
     ChangesResponse changes(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId,
                             @RequestParam @PositiveOrZero long after) {
         var changes = messages.changesAfter(conversationId, user.id(), after);
-        return new ChangesResponse(changes.messages().stream().map(MessageView::of).toList(),
+        return new ChangesResponse(changes.messages(),
                 changes.lastChangeSeq(), changes.reset());
     }
 
@@ -93,7 +101,7 @@ class MessageController {
     MessageView edit(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId,
                          @PathVariable UUID messageId, @Valid @RequestBody EditRequest request) {
         rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
-        return MessageView.of(messages.edit(conversationId, messageId, user.id(), request.body()));
+        return messages.edit(conversationId, messageId, user.id(), request.body());
     }
 
     @DeleteMapping("/{messageId}")

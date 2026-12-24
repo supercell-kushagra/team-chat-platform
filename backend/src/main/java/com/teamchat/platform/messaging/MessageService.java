@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.teamchat.platform.attachment.api.MessageAttachments;
 import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
@@ -39,28 +40,31 @@ class MessageService {
     static final int MAX_CATCH_UP = 500;
 
     /** The stored message, and whether this call created it or found an earlier attempt's. */
-    record SendResult(MessageRow message, boolean created) {
+    record SendResult(MessageView message, boolean created) {
     }
 
     /** A history page, and the change number it is up to date with (the client's catch-up cursor). */
-    record Page(List<MessageRow> messages, boolean hasMore, long lastChangeSeq) {
+    record Page(List<MessageView> messages, boolean hasMore, long lastChangeSeq) {
     }
 
     /**
      * The changes after the client's cursor, and the cursor to continue from. {@code reset} means the
      * client is too far behind (or ahead, which is a client bug): it should reload the latest page.
      */
-    record Changes(List<MessageRow> messages, long lastChangeSeq, boolean reset) {
+    record Changes(List<MessageView> messages, long lastChangeSeq, boolean reset) {
     }
 
     private final MessageRepository messages;
     private final ConversationAccess conversations;
+    private final MessageAttachments attachments;
     private final LiveEvents live;
     private final Clock clock;
 
-    MessageService(MessageRepository messages, ConversationAccess conversations, LiveEvents live, Clock clock) {
+    MessageService(MessageRepository messages, ConversationAccess conversations, MessageAttachments attachments,
+                   LiveEvents live, Clock clock) {
         this.messages = messages;
         this.conversations = conversations;
+        this.attachments = attachments;
         this.live = live;
         this.clock = clock;
     }
@@ -72,15 +76,18 @@ class MessageService {
      * arriving together are therefore handled one after the other, and the second finds the first.
      * The unique index on (sender_id, client_message_id) is the backstop for the one case the lock
      * doesn't cover: the same client ID sent to two different conversations at once.
+     *
+     * <p>The files are attached in the same transaction: a message is never stored without the files it
+     * was sent with, and if one can't be used, nothing is stored and no number is used.
      */
     @Transactional
-    SendResult send(UUID conversationId, UUID senderId, UUID clientMessageId, String body) {
+    SendResult send(UUID conversationId, UUID senderId, UUID clientMessageId, String body, List<UUID> attachmentIds) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, senderId);
 
         Optional<MessageRow> earlier = messages.findByClientId(senderId, clientMessageId);
         if (earlier.isPresent()) {
             // Already announced when it was stored. If that announcement was lost, clients catch up.
-            return new SendResult(replayOf(earlier.get(), conversationId), false);
+            return new SendResult(view(replayOf(earlier.get(), conversationId)), false);
         }
 
         MessageNumbers numbers = conversations.takeMessageNumbers(conversationId);
@@ -91,10 +98,12 @@ class MessageService {
         } catch (DuplicateKeyException sameIdInAnotherConversation) {
             throw reusedClientId();
         }
+        MessageView view = MessageView.of(message,
+                attachments.attach(conversationId, senderId, message.id(), attachmentIds));
         // Your own messages are never unread.
         conversations.markReadUpTo(conversationId, senderId, numbers.seq());
-        announce(conversation, message);
-        return new SendResult(message, true);
+        announce(conversation, view);
+        return new SendResult(view, true);
     }
 
     /**
@@ -102,9 +111,19 @@ class MessageService {
      * transaction: whoever is a member when this change commits gets it, and nobody else (PRD 5.4).
      * The sender is included, for their other tabs.
      */
-    private void announce(ConversationRef conversation, MessageRow message) {
+    private void announce(ConversationRef conversation, MessageView message) {
         live.publishAfterCommit(conversation.workspaceId(), conversations.memberIds(conversation.id()),
-                FrameTypes.MESSAGE, MessageView.of(message));
+                FrameTypes.MESSAGE, message);
+    }
+
+    private MessageView view(MessageRow message) {
+        return views(List.of(message)).getFirst();
+    }
+
+    /** Adds the attachments, with one query for the whole list. */
+    private List<MessageView> views(List<MessageRow> rows) {
+        var files = attachments.ofMessages(rows.stream().map(MessageRow::id).toList());
+        return rows.stream().map(m -> MessageView.of(m, files.getOrDefault(m.id(), List.of()))).toList();
     }
 
     /**
@@ -139,7 +158,7 @@ class MessageService {
         List<MessageRow> rows = messages.findPageBefore(conversationId, before, size + 1);
         boolean hasMore = rows.size() > size;
         List<MessageRow> page = (hasMore ? rows.subList(0, size) : rows).reversed();
-        return new Page(List.copyOf(page), hasMore, conversation.lastChangeSeq());
+        return new Page(views(page), hasMore, conversation.lastChangeSeq());
     }
 
     /**
@@ -153,30 +172,30 @@ class MessageService {
         if (afterChangeSeq > last || last - afterChangeSeq > MAX_CATCH_UP) {
             return new Changes(List.of(), last, true);
         }
-        return new Changes(messages.findChangedAfter(conversationId, afterChangeSeq), last, false);
+        return new Changes(views(messages.findChangedAfter(conversationId, afterChangeSeq)), last, false);
     }
 
     /** Only the sender can edit. The message keeps its place (seq); it gets a new change number. */
     @Transactional
-    MessageRow edit(UUID conversationId, UUID messageId, UUID userId, String body) {
+    MessageView edit(UUID conversationId, UUID messageId, UUID userId, String body) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, userId);
         MessageRow message = ownMessage(conversationId, messageId, userId);
         if (message.deletedAt() != null) {
             throw new ConflictException("This message was deleted");
         }
         if (Objects.equals(message.body(), body)) {
-            return message;
+            return view(message);
         }
         long change = conversations.takeChangeNumber(conversationId);
         Instant now = clock.instant();
         messages.updateBody(messageId, body, change, now);
-        MessageRow edited = new MessageRow(message.id(), message.conversationId(), message.seq(), change,
-                message.senderId(), message.clientMessageId(), body, message.createdAt(), now, null);
+        MessageView edited = view(new MessageRow(message.id(), message.conversationId(), message.seq(), change,
+                message.senderId(), message.clientMessageId(), body, message.createdAt(), now, null));
         announce(conversation, edited);
         return edited;
     }
 
-    /** Only the sender can delete. Deleting twice is harmless. */
+    /** Only the sender can delete. Its files go too. Deleting twice is harmless. */
     @Transactional
     void delete(UUID conversationId, UUID messageId, UUID userId) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, userId);
@@ -187,8 +206,9 @@ class MessageService {
         long change = conversations.takeChangeNumber(conversationId);
         Instant now = clock.instant();
         messages.markDeleted(messageId, change, now);
-        announce(conversation, new MessageRow(message.id(), message.conversationId(), message.seq(), change,
-                message.senderId(), message.clientMessageId(), null, message.createdAt(), message.editedAt(), now));
+        attachments.removeFrom(messageId);
+        announce(conversation, MessageView.of(new MessageRow(message.id(), message.conversationId(), message.seq(), change,
+                message.senderId(), message.clientMessageId(), null, message.createdAt(), message.editedAt(), now), List.of()));
     }
 
     private MessageRow ownMessage(UUID conversationId, UUID messageId, UUID userId) {

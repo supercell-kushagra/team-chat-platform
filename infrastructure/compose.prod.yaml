@@ -20,6 +20,9 @@ x-app: &app
     DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
     REDIS_HOST: redis
     REDIS_PORT: "6379"
+    FILES_ENDPOINT: http://files:3900
+    FILES_ACCESS_KEY: ${FILES_ACCESS_KEY:?set FILES_ACCESS_KEY in .env}
+    FILES_SECRET_KEY: ${FILES_SECRET_KEY:?set FILES_SECRET_KEY in .env}
     # Served only over HTTPS, so the session cookie must never be sent over plain HTTP.
     SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
   healthcheck:
@@ -65,6 +68,32 @@ services:
     mem_limit: 128m
     networks: [internal]
 
+  files:
+    # Attachments (ARCHITECTURE §10). The apps don't wait for it: without it only files stop working.
+    # On its first start it creates the bucket and the key given here.
+    image: dxflrs/garage:v2.6.0
+    restart: unless-stopped
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: ${FILES_RPC_SECRET:?set FILES_RPC_SECRET in .env}
+      GARAGE_DEFAULT_BUCKET: files
+      GARAGE_DEFAULT_ACCESS_KEY: ${FILES_ACCESS_KEY}
+      GARAGE_DEFAULT_SECRET_KEY: ${FILES_SECRET_KEY}
+      # At its normal level it logs every request with the full download link, signature included.
+      RUST_LOG: garage=warn
+    configs:
+      - source: garage
+        target: /etc/garage.toml
+    volumes:
+      - files-data:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 128m
+    networks: [internal]
+
   app-1: *app
   app-2: *app
 
@@ -81,6 +110,20 @@ services:
 
 volumes:
   postgres-data:
+  files-data:
+
+# Inside this file, so that a deploy has no other file to copy.
+configs:
+  garage:
+    content: |
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "sqlite"
+      replication_factor = 1
+      rpc_bind_addr = "127.0.0.1:3901"
+      [s3_api]
+      s3_region = "garage"
+      api_bind_addr = "0.0.0.0:3900"
 
 networks:
   internal: {}

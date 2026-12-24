@@ -51,14 +51,17 @@ export async function api<T>(path: string, { method = 'GET', body }: RequestOpti
   if (method !== 'GET') {
     headers['X-XSRF-TOKEN'] = await ensureCsrfToken()
   }
-  if (body !== undefined) {
+  const isForm = body instanceof FormData
+  if (body !== undefined && !isForm) {
     headers['Content-Type'] = 'application/json'
   }
+  // For a file, the browser writes the Content-Type itself: it contains the separator it chose.
+  const payload = body === undefined || isForm ? body : JSON.stringify(body)
 
   const response = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: payload as BodyInit | undefined,
     credentials: 'same-origin',
   })
 

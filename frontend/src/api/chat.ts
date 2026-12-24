@@ -26,6 +26,8 @@ export type Conversation = {
   unreadCount: number | null
 }
 
+export type Attachment = { id: string; fileName: string; contentType: string; sizeBytes: number }
+
 export type Message = {
   id: string
   conversationId: string
@@ -37,10 +39,15 @@ export type Message = {
   deleted: boolean
   createdAt: string
   editedAt: string | null
+  /** Absent only in events from the previous server version, during a deploy. */
+  attachments?: Attachment[]
 }
 
 /** lastChangeSeq: the change number this page is up to date with, the starting point for catch-up. */
 export type MessagePage = { messages: Message[]; hasMore: boolean; lastChangeSeq: number }
+
+/** next: pass it back to get the following page; null on the last one. */
+export type SearchPage = { messages: Message[]; next: string | null }
 
 /** Everything changed after a change number. reset: too far behind (over 500), reload the latest page. */
 export type Changes = { messages: Message[]; lastChangeSeq: number; reset: boolean }
@@ -78,14 +85,24 @@ export const chat = {
     api<{ lastReadSeq: number }>(`/api/conversations/${id}/read`, { method: 'POST', body: { seq } }),
   presence: (workspaceId: string) => api<{ online: string[] }>(`/api/workspaces/${workspaceId}/presence`),
 
+  search: (workspaceId: string, words: string, before: string | null) =>
+    api<SearchPage>(
+      `/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(words)}${before === null ? '' : `&before=${encodeURIComponent(before)}`}`,
+    ),
+
   history: (conversationId: string, before?: number, limit = 50) =>
     api<MessagePage>(
       `/api/conversations/${conversationId}/messages?limit=${limit}${before === undefined ? '' : `&before=${before}`}`,
     ),
   changesAfter: (conversationId: string, after: number) =>
     api<Changes>(`/api/conversations/${conversationId}/messages/changes?after=${after}`),
-  send: (conversationId: string, clientMessageId: string, body: string) =>
-    api<Message>(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: { clientMessageId, body } }),
+  send: (conversationId: string, clientMessageId: string, body: string, attachmentIds: string[]) =>
+    api<Message>(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: { clientMessageId, body, attachmentIds } }),
+  upload: (conversationId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api<Attachment>(`/api/conversations/${conversationId}/attachments`, { method: 'POST', body: form })
+  },
   edit: (conversationId: string, messageId: string, body: string) =>
     api<Message>(`/api/conversations/${conversationId}/messages/${messageId}`, { method: 'PATCH', body: { body } }),
   remove: (conversationId: string, messageId: string) =>

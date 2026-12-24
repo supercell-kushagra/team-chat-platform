@@ -185,4 +185,9 @@ class WorkspaceRepository {
                         rs.getObject("id", UUID.class), rs.getObject("workspace_id", UUID.class), rs.getString("name")))
                 .optional();
     }
+
+    boolean isDemo(UUID workspaceId) {
+        return jdbc.sql("SELECT is_demo FROM workspace WHERE id = :id")
+                .param("id", workspaceId).query(Boolean.class).optional().orElse(false);
+    }
 }

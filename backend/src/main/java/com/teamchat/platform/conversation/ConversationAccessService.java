@@ -71,6 +71,15 @@ class ConversationAccessService implements ConversationAccess {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<UUID> readableConversationIds(UUID workspaceId, UUID userId) {
+        if (workspaces.roleOf(workspaceId, userId).isEmpty()) {
+            throw new NotFoundException("Workspace not found");
+        }
+        return conversations.findMembershipIds(workspaceId, userId);
+    }
+
+    @Override
     @Transactional
     public void markReadUpTo(UUID conversationId, UUID userId, long seq) {
         conversations.advanceReadPosition(conversationId, userId, seq);

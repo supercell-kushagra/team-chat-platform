@@ -33,5 +33,36 @@ services:
       timeout: 3s
       retries: 10
 
+  files:
+    # Attachments (ARCHITECTURE §10). The keys are for this local store only; application.yml has the
+    # same ones as its defaults.
+    image: dxflrs/garage:v2.6.0
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: "1111111111111111111111111111111111111111111111111111111111111111"
+      GARAGE_DEFAULT_BUCKET: files
+      GARAGE_DEFAULT_ACCESS_KEY: GK111111111111111111111111
+      GARAGE_DEFAULT_SECRET_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
+    configs:
+      - source: garage
+        target: /etc/garage.toml
+    ports:
+      - "23900:3900"
+    volumes:
+      - files-data:/var/lib/garage
+
 volumes:
   postgres-data:
+  files-data:
+
+configs:
+  garage:
+    content: |
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "sqlite"
+      replication_factor = 1
+      rpc_bind_addr = "127.0.0.1:3901"
+      [s3_api]
+      s3_region = "garage"
+      api_bind_addr = "0.0.0.0:3900"

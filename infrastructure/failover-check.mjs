@@ -18,9 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const compose = (...args) =>
-  promisify(execFile)('docker', ['compose', '-f', `${here}/compose.prod.yaml`, '-f', `${here}/compose.stack.yaml`, ...args], {
-    env: { ...process.env, IMAGE_TAG: 'local', DB_PASSWORD: 'local-only' },
-  })
+  promisify(execFile)('docker', ['compose', '--env-file', `${here}/.env.stack`, '-f', `${here}/compose.prod.yaml`, '-f', `${here}/compose.stack.yaml`, ...args])
 
 class User {
   cookies = new Map()

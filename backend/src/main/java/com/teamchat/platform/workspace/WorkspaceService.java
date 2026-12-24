@@ -138,6 +138,12 @@ class WorkspaceService implements WorkspaceMembership {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public boolean isDemo(UUID workspaceId) {
+        return workspaces.isDemo(workspaceId);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<WorkspaceRole> lockRoleOf(UUID workspaceId, UUID userId) {
         return workspaces.lockRole(workspaceId, userId);

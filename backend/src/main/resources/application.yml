@@ -26,6 +26,26 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  servlet:
+    multipart:
+      # The largest attachment (PRD 3.8), and a little more for the rest of the request.
+      max-file-size: 5MB
+      max-request-size: 6MB
+  task:
+    scheduling:
+      pool:
+        # More than one, so that deleting old files can't delay the WebSocket heartbeats.
+        size: 3
+
+chat:
+  files:
+    # The defaults are the local development store (infrastructure/compose.local.yaml).
+    endpoint: ${FILES_ENDPOINT:http://localhost:23900}
+    region: garage
+    # Also the first part of the public path: /files/* is what the proxies pass to the store.
+    bucket: files
+    access-key: ${FILES_ACCESS_KEY:GK111111111111111111111111}
+    secret-key: ${FILES_SECRET_KEY:1111111111111111111111111111111111111111111111111111111111111111}
 
 server:
   # Running behind Caddy: trust X-Forwarded-* so redirects and secure cookies are correct.

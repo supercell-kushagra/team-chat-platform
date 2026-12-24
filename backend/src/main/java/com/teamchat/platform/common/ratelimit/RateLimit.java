@@ -10,6 +10,10 @@ public enum RateLimit {
 
     /** Sending or editing a message, per user. */
     MESSAGE(10, Duration.ofSeconds(10)),
+    /** Uploading a file, per user. */
+    UPLOAD(10, Duration.ofMinutes(1)),
+    /** Searching messages, per user. */
+    SEARCH(30, Duration.ofMinutes(1)),
     /** Sign-in attempts, per email and IP address. */
     SIGN_IN(5, Duration.ofMinutes(1)),
     /**

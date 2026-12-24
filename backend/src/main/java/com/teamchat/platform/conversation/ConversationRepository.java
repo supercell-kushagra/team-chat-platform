@@ -167,6 +167,15 @@ class ConversationRepository {
                 .list();
     }
 
+    List<UUID> findMembershipIds(UUID workspaceId, UUID userId) {
+        return jdbc.sql("""
+                SELECT c.id FROM conversation c
+                JOIN conversation_member m ON m.conversation_id = c.id AND m.user_id = :u
+                WHERE c.workspace_id = :ws
+                """)
+                .param("ws", workspaceId).param("u", userId).query(UUID.class).list();
+    }
+
     /** Public channels, plus private channels the user is in. Other private channels stay invisible. */
     List<ChannelListingRow> findVisibleChannels(UUID workspaceId, UUID userId) {
         return jdbc.sql("SELECT " + COLUMNS + """

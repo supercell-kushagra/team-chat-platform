@@ -123,7 +123,7 @@ class MessagingIntegrationTest {
             String body = "message " + i;
             tasks.add(() -> {
                 start.await();
-                return messages.send(general, sender, UUID.randomUUID(), body);
+                return messages.send(general, sender, UUID.randomUUID(), body, List.of());
             });
         }
         try (ExecutorService pool = Executors.newFixedThreadPool(senders)) {
@@ -149,7 +149,7 @@ class MessagingIntegrationTest {
         for (int i = 0; i < copies; i++) {
             tasks.add(() -> {
                 start.await();
-                return messages.send(general, bob.id(), clientId, "only once");
+                return messages.send(general, bob.id(), clientId, "only once", List.of());
             });
         }
         List<SendResult> results = new ArrayList<>();
@@ -173,7 +173,7 @@ class MessagingIntegrationTest {
 
         // Too long for the column. The API would reject it first; calling the service directly makes
         // the INSERT itself fail, after the counters were already moved in this transaction.
-        assertThatThrownBy(() -> messages.send(general, owner.id(), UUID.randomUUID(), "x".repeat(4001)))
+        assertThatThrownBy(() -> messages.send(general, owner.id(), UUID.randomUUID(), "x".repeat(4001), List.of()))
                 .isInstanceOf(RuntimeException.class);
 
         assertThat(counter("last_message_seq")).isEqualTo(1);

@@ -123,6 +123,28 @@ class MessageRepository {
         return counts;
     }
 
+    /**
+     * Messages containing the searched words, newest first, only from the given conversations.
+     * {@code websearch_to_tsquery} accepts anything a person types (quotes for a phrase, minus to
+     * exclude) and never fails on odd input. Pages continue from the last message shown, like
+     * {@link #findPageBefore}; the ID breaks ties between messages of the same instant.
+     */
+    List<MessageRow> search(List<UUID> conversationIds, String words, Instant beforeTime, UUID beforeId, int limit) {
+        return jdbc.sql("SELECT " + COLUMNS + """
+
+                FROM message
+                WHERE search_vector @@ websearch_to_tsquery('simple', :words)
+                  AND conversation_id = ANY (string_to_array(:ids, ',')::uuid[])
+                  AND (created_at, id) < (:beforeTime, :beforeId)
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit
+                """)
+                .param("words", words).param("limit", limit)
+                .param("ids", conversationIds.stream().map(UUID::toString).collect(Collectors.joining(",")))
+                .param("beforeTime", toDb(beforeTime)).param("beforeId", beforeId)
+                .query((rs, n) -> row(rs)).list();
+    }
+
     void updateBody(UUID messageId, String body, long changeSeq, Instant now) {
         jdbc.sql("UPDATE message SET body = :body, edited_at = :now, change_seq = :change WHERE id = :id")
                 .param("body", body).param("now", toDb(now)).param("change", changeSeq).param("id", messageId)

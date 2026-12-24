@@ -90,14 +90,17 @@ message             id, conversation_id, seq, change_seq, sender_id, client_mess
                     UNIQUE (sender_id, client_message_id)
                     INDEX  (conversation_id, change_seq)
 attachment          id, uploader_id, conversation_id, message_id (null until sent),
-                    object_key, content_type, size_bytes, created_at
+                    object_key, file_name, content_type, size_bytes,
+                    position, created_at, removed_at
 demo_event          id, workspace_id, due_at, kind, payload
 ```
 
 Added while building step 2 (V3–V5): `workspace_member.joined_at`; `invite.created_by`, `created_at`;
 `conversation.is_default` (marks `#general`: one per workspace, can't be left or archived),
 `created_by`, `created_at`; `conversation_member.joined_at`. A unique partial index allows one
-`OWNER` row per workspace. `search_vector` arrives with search in step 6.
+`OWNER` row per workspace. Added in step 6 (V6, V7): `attachment.file_name` (shown, and used as the
+download's name), `position` (order within the message; at most 4), `removed_at` (waiting for the
+clean-up); `message.search_vector`.
 
 Notes:
 
@@ -281,10 +284,13 @@ Redis runs without persistence. A Redis restart loses only presence (rebuilt by 
 
 ## 10. Attachments
 
-- **Upload goes through the app** (PRD 3.8, amended): `POST /attachments` with the file. The app checks size and reads the first bytes to confirm the real type (PNG, JPEG, WebP, GIF, PDF), and only then streams it to the object store. Presigned uploads were considered and rejected: the file would be stored before its bytes could be checked. At 5 MB per file the extra traffic through the app is acceptable.
-- **Download is a presigned GET URL**, valid for 5 minutes, issued only after a membership check. The browser fetches the file directly from the object store, through a path on the same site (the web Caddy routes `/files/*` to the store and keeps the `Host` header, so the signature still matches).
-- An upload is attached to a message when the message is sent. Uploads not attached within 1 hour, and files of deleted messages, are removed by a scheduled clean-up.
-- **Object store:** a self-hosted S3-compatible server in Docker, used only through the AWS SDK's S3 client. The same code would work with AWS S3 by changing the endpoint and keys. Which server (Garage, SeaweedFS or MinIO) is chosen in the attachments slice. The test is that it runs on ARM, supports presigned GET, and fits in about 128 MB of memory.
+- **Upload goes through the app** (PRD 3.8, amended): `POST /api/conversations/{id}/attachments` with the file. The app checks size and reads the first bytes to confirm the real type (PNG, JPEG, WebP, GIF, PDF), and only then streams it to the object store. Presigned uploads were considered and rejected: the file would be stored before its bytes could be checked. At 5 MB per file the extra traffic through the app is acceptable.
+- **Download is a presigned GET URL**, valid for 5 minutes, issued only after a membership check. The browser fetches the file directly from the object store, through a path on the same site (the web Caddy routes `/files/*` to the store and keeps the `Host` header, so the signature still matches). The bucket is named `files`, so the public path is exactly the signed path and nothing has to be rewritten. `GET /api/attachments/{id}` checks membership and redirects to a fresh link, so `<img src>` works and no page holds a link that can expire.
+- **Row first, then the file, not in one transaction.** A crash in between leaves an unsent upload, which the clean-up removes. The other order would leave a file nothing knows about.
+- **Sending attaches the files in the send transaction.** If one can't be used, nothing is stored and no number is used.
+- An upload is attached to a message when the message is sent. Uploads not attached within 1 hour, and files of deleted messages, are removed by a scheduled clean-up. It first marks them removed and commits, which stops them being sent or opened, and only then deletes files. Every step can be repeated.
+- **Object store: Garage**, self-hosted in Docker and used only through the AWS SDK's S3 client. The same code would work with AWS S3 by changing the endpoint and keys. Compared on 2026-12-24, on ARM, each with a 128 MB limit: Garage 2.6.0 idled at 7 MB and used about 10 MB while storing 60 files of 5 MB, 8 at a time. SeaweedFS 4.59 (`weed mini`) idled at 101 MB and was killed for lack of memory in the same test. MinIO's repository is archived and it publishes no images.
+- **If the store is down,** only files stop working: uploads answer 503, and chat and readiness are unaffected.
 
 ---
 
@@ -310,7 +316,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 - **Session end:** signing out publishes an event that closes that session's sockets on whichever instance holds them. Each instance also re-checks its connections' sessions every few minutes and closes any that have expired.
 - **Authorisation on every path:** history, catch-up, search, attachment links and live events all check current membership. Another workspace's or private channel's resources are 404 (PRD 5.4).
 - **Message text is never HTML:** React renders text, and links are built from detected URLs with `rel="noopener noreferrer"`. No `dangerouslySetInnerHTML`.
-- **Uploads:** size and real type are checked server-side, files are served with their checked content type, and `Content-Disposition: attachment` is used for PDFs.
+- **Uploads:** size and real type are checked server-side, files are served with their checked content type, and `Content-Disposition: attachment` is used for PDFs. The web Caddy adds `nosniff` and a sandboxing `Content-Security-Policy` to `/files/*`, passes on only GET, and strips our session cookie before the request reaches the store.
 - **Secrets:** server environment and GitHub secrets only, as in project 1.
 
 ---
@@ -402,7 +408,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D10 | Scheduled jobs shared across instances with `FOR UPDATE SKIP LOCKED` | Approved |
 | D11 | WebSocket handshake accepted only from our own origin | Approved |
 | D12 | `simple` text-search configuration for mixed Hindi–English messages | Approved |
-| D13 | Object-store server chosen in the attachments slice (ARM, presigned GET, ~128 MB) | *Deferred* |
+| D13 | Garage as the object store (ARM, presigned GET, fits in 128 MB; measured in §10) | Approved (step 6) |
 | D14 | Frame formats: decided in step 3 (§6). No state library: React state plus a small sync class per conversation | Approved (step 3) |
 | D15 | Plain SQL (`JdbcClient`) in workspace, conversation and messaging; JPA stays in identity | Approved (step 2) |
 | D16 | Workspace changes reach the conversation module as synchronous in-transaction events | Approved (step 2) |
@@ -414,6 +420,8 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D22 | The server pings and clients answer, instead of a client timer; silent connections are closed on both sides | Approved (step 5; changes §8) |
 | D23 | Presence changes made by Lua scripts, not separate `ZADD`/`ZREM` calls (refines D7) | Approved (step 5) |
 | D24 | No membership cache for typing | Approved (step 5; changes §8) |
+| D25 | Files opened through a redirect from our API, on the site's own `/files/*` path | *Proposed* (step 6) |
+| D26 | Search covers one workspace at a time; pages continue from the last result's time and ID | *Proposed* (step 6) |
 
 ---
 

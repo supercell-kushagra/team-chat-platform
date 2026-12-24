@@ -26,6 +26,8 @@ YAML
 
 compose() {
   IMAGE_TAG="$tag" DB_PASSWORD="startup-check-only" \
+  FILES_ACCESS_KEY="GK111111111111111111111111" \
+  FILES_SECRET_KEY="$(printf '1%.0s' {1..64})" FILES_RPC_SECRET="$(printf '2%.0s' {1..64})" \
     docker compose -p chat-startup-check -f "$dir/compose.prod.yaml" -f "$override" "$@"
 }
 cleanup() {
@@ -45,11 +47,12 @@ if compose up -d --wait --wait-timeout 150 --pull missing \
   && expect 200 /actuator/health/readiness \
   && expect 200 / \
   && expect 401 /api/auth/me \
-  && expect 404 /actuator/prometheus; then
+  && expect 404 /actuator/prometheus \
+  && expect 403 /files/unsigned; then
   echo "Images $tag start and answer"
   exit 0
 fi
 echo "Images $tag failed the start-up check. Last log lines:"
 compose ps -a
-compose logs --no-color --tail 60 app-1 app-2 web
+compose logs --no-color --tail 60 app-1 app-2 web files
 exit 1

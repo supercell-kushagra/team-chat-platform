@@ -34,10 +34,38 @@
 	encode zstd gzip
 
 	handle /api/* {
+		# Refused here before it reaches an app: a little over the largest attachment.
+		request_body {
+			max_size 7MB
+		}
 		import app
 	}
 	handle /ws {
 		import app
+	}
+
+	# Attachments, straight from the file store. The signed link covers the path and the Host header, so
+	# both must arrive there unchanged. Only downloads: uploads go through the app, which checks them.
+	@download {
+		method GET
+		path /files/*
+	}
+	handle @download {
+		header {
+			# Never treated as a page of this site, whatever is inside.
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "default-src 'none'; sandbox"
+			# The link is for one person and a few minutes.
+			Cache-Control "private, max-age=300"
+			defer
+		}
+		reverse_proxy files:3900 {
+			# The store has no business with our session cookie.
+			header_up -Cookie
+		}
+	}
+	handle /files* {
+		respond 404
 	}
 
 	# Only readiness is public. Metrics stay inside the server's Docker network.

@@ -21,12 +21,21 @@ project. `SERVER_IP` and `CHAT_DOMAIN` (for example `chat.example.dev`) stand fo
 `CHAT_DOMAIN` must point to the server. A wildcard `*` record already covers it; otherwise add an `A`
 record. Check with `dig +short A CHAT_DOMAIN`: it should print the server's IP.
 
-### 2. Folder and database password (on the server, as `deploy`)
+### 2. Folder and passwords (on the server, as `deploy`)
 
 ```bash
 sudo mkdir -p /srv/team-chat && sudo chown deploy:deploy /srv/team-chat
-(umask 077; echo "DB_PASSWORD=$(openssl rand -hex 24)" > /srv/team-chat/.env)
+(umask 077; cat > /srv/team-chat/.env <<EOF
+DB_PASSWORD=$(openssl rand -hex 24)
+FILES_ACCESS_KEY=GK$(openssl rand -hex 12)
+FILES_SECRET_KEY=$(openssl rand -hex 32)
+FILES_RPC_SECRET=$(openssl rand -hex 32)
+EOF
+)
 ```
+
+The `FILES_` values are for Garage, the file store. Run this once only: running it again would replace
+the passwords of a database and file store that already exist.
 
 PostgreSQL takes the password only when its data volume is first created. Changing it in `.env` later
 does not change it in the database.
@@ -111,6 +120,7 @@ dc ps
 dc logs -f app-1 app-2
 cat release.env            # the last version deployed successfully
 docker stats --no-stream
+docker compose --env-file .env --env-file release.env exec files /garage bucket info files   # attachments: count and size
 ```
 
 ## Rollback

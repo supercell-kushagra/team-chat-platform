@@ -4,6 +4,7 @@ import { ApiError } from '../api/client'
 import { chat, conversationLabel, type Conversation, type Member, type Workspace } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import { ConversationView } from '../chat/ConversationView'
+import { SearchPanel } from '../chat/SearchPanel'
 import { UnreadTracker } from '../chat/unreadTracker'
 import { ChannelsPanel, InvitesPanel, MembersPanel, OnlineDot } from '../chat/WorkspacePanels'
 import { LiveSocket, type LiveStatus } from '../realtime/liveSocket'
@@ -184,6 +185,7 @@ export function WorkspacePage() {
         <p className={`mb-4 text-xs ${liveStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'}`}>
           {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
         </p>
+        <div className="mb-4">{link(`/w/${workspaceId}/p/search`, 'Search', panel === 'search')}</div>
         <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
         {channels.map(conversationLink)}
         {link(`/w/${workspaceId}/p/channels`, '+ Browse channels', panel === 'channels')}
@@ -215,6 +217,8 @@ export function WorkspacePage() {
             onOpenDm={(id) => void openDm(id)}
             onChanged={refresh}
           />
+        ) : panel === 'search' ? (
+          <SearchPanel workspaceId={workspaceId} conversations={sidebar} members={members} />
         ) : panel === 'invites' && isOwner ? (
           <InvitesPanel workspaceId={workspaceId} />
         ) : null}

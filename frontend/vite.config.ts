@@ -9,6 +9,8 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://localhost:8080',
+      // Attachments: the browser's Host header is passed on unchanged, because the link's signature covers it.
+      '/files': 'http://localhost:23900',
       '/actuator': 'http://localhost:8080',
       '/ws': { target: 'ws://localhost:8080', ws: true },
     },

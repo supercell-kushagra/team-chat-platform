@@ -152,4 +152,26 @@ class RateLimitIntegrationTest {
                 {"email": "%s@example.com", "password": "correct-horse", "displayName": "New"}
                 """.formatted(UUID.randomUUID());
     }
+
+    @Test
+    void uploadsAndSearchesAreLimited() throws Exception {
+        TestUser asha = a.api().signUp("Asha");
+        UUID workspace = a.api().createWorkspace(asha, "Acme");
+        UUID general = a.api().generalChannel(asha, workspace);
+
+        // Refused files count too: checking them is work. (415: this isn't an image.)
+        for (int i = 0; i < 10; i++) {
+            (i % 2 == 0 ? a : b).api().upload(asha, general, "a.png", "text".getBytes())
+                    .andExpect(status().isUnsupportedMediaType());
+        }
+        a.api().upload(asha, general, "a.png", "text".getBytes()).andExpect(status().isTooManyRequests());
+
+        // Two tokens a second come back, so a few more than 30 may pass while this runs.
+        int passed = 0;
+        while (passed < 60 && (passed % 2 == 0 ? a : b).api().get(asha, "/api/workspaces/{w}/search?q=hi", workspace)
+                .andReturn().getResponse().getStatus() == 200) {
+            passed++;
+        }
+        assertThat(passed).isBetween(30, 59);
+    }
 }

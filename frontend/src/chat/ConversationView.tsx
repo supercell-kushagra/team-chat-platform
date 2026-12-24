@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiError } from '../api/client'
-import { chat, conversationLabel, type Conversation, type Member, type Message } from '../api/chat'
+import { chat, conversationLabel, type Attachment, type Conversation, type Member, type Message } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import type { LiveSocket } from '../realtime/liveSocket'
+import { Attachments } from './Attachments'
 import { ConversationSync, type SyncView } from './conversationSync'
+import { ACCEPTED_TYPES, fileSize, MAX_FILES, refusal } from './files'
 
 /**
  * A message not yet confirmed by the server. "sending" ones are retried by themselves, with the same
  * client message ID, until they are stored or a minute has passed (PRD 5.7).
  */
-type Pending = { clientMessageId: string; body: string; since: number; state: 'sending' | 'failed'; error?: string }
+type Pending = { clientMessageId: string; body: string; files: Attachment[]; since: number; state: 'sending' | 'failed'; error?: string }
+
+/** A file chosen for the message being written. It is uploaded at once; stored is set when that worked. */
+type Upload = { key: string; name: string; size: number; stored?: Attachment; error?: string }
 
 const SEND_GIVE_UP_MS = 60_000
 const SEND_RETRY_EVERY_MS = 3000
@@ -31,6 +36,13 @@ function isTransient(err: unknown): boolean {
   return !(err instanceof ApiError) || err.status === 502 || err.status === 503 || err.status === 504
 }
 
+function uploadFailureText(err: unknown): string {
+  // A proxy's own answers have no text worth showing.
+  if (!(err instanceof ApiError) || (isTransient(err) && !err.problem)) return 'not uploaded: check your connection'
+  if (err.status === 429) return `slow down: try again in ${err.retryAfter ?? 'a few'} s`
+  return err.message
+}
+
 type Props = {
   conversationId: string
   live: LiveSocket
@@ -46,6 +58,8 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
   const [view, setView] = useState<SyncView>({ messages: [], hasMore: false, loaded: false })
   const [pending, setPending] = useState<Pending[]>([])
   const [draft, setDraft] = useState('')
+  const [uploads, setUploads] = useState<Upload[]>([])
+  const fileInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [needsJoin, setNeedsJoin] = useState(false)
   const [editing, setEditing] = useState<{ id: string; body: string } | null>(null)
@@ -84,7 +98,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       if (inFlight.current.has(item.clientMessageId)) return
       inFlight.current.add(item.clientMessageId)
       try {
-        const stored = await chat.send(conversationId, item.clientMessageId, item.body)
+        const stored = await chat.send(conversationId, item.clientMessageId, item.body, item.files.map((f) => f.id))
         syncRef.current?.receive(stored)
         updatePending(item.clientMessageId, () => null)
       } catch (err) {
@@ -208,11 +222,32 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
   function onSend(event: FormEvent) {
     event.preventDefault()
     const body = draft.trim()
-    if (!body) return
-    const item: Pending = { clientMessageId: crypto.randomUUID(), body, since: Date.now(), state: 'sending' }
+    if (!body || !uploadsReady) return
+    const files = uploads.flatMap((u) => (u.stored ? [u.stored] : []))
+    const item: Pending = { clientMessageId: crypto.randomUUID(), body, files, since: Date.now(), state: 'sending' }
     setPending((list) => [...list, item])
     setDraft('')
+    setUploads([])
     void deliver(item)
+  }
+
+  function chooseFiles(chosen: File[]) {
+    setError(null)
+    if (uploads.length + chosen.length > MAX_FILES) {
+      setError(`A message can have at most ${MAX_FILES} files`)
+      return
+    }
+    for (const file of chosen) {
+      const upload: Upload = { key: crypto.randomUUID(), name: file.name, size: file.size, error: refusal(file) ?? undefined }
+      setUploads((list) => [...list, upload])
+      if (upload.error) continue
+      const update = (change: Partial<Upload>) =>
+        setUploads((list) => list.map((u) => (u.key === upload.key ? { ...u, ...change } : u)))
+      chat.upload(conversationId, file).then(
+        (stored) => update({ stored }),
+        (err: unknown) => update({ error: uploadFailureText(err) }),
+      )
+    }
   }
 
   /** The user decides to try again after a failure: another minute of automatic retries. */
@@ -259,6 +294,9 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
     return <div className="p-6 text-slate-500">{error ?? 'Loading…'}</div>
   }
 
+  // One still uploading or refused must be waited for or taken out: a message never leaves without a
+  // file its writer still sees attached.
+  const uploadsReady = uploads.every((u) => u.stored)
   const isChannel = conversation.kind === 'CHANNEL'
   const readOnly = conversation.archived
 
@@ -346,6 +384,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                         {m.editedAt && <span className="ml-1 text-xs text-slate-400">(edited)</span>}
                       </p>
                     )}
+                    <Attachments files={m.attachments ?? []} />
                   </li>
                 )
               })}
@@ -353,6 +392,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                 <li key={p.clientMessageId} className="opacity-70">
                   <span className="text-sm font-semibold">{user?.displayName}</span>
                   <p className="whitespace-pre-wrap break-words text-sm">{p.body}</p>
+                  <Attachments files={p.files} />
                   {p.state === 'failed' ? (
                     <p className="text-xs text-red-700">
                       {p.error}{' '}
@@ -378,7 +418,32 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       <p className="h-5 px-4 text-xs text-slate-500" aria-live="polite">{typingText([...typing].map((id) => names.get(id) ?? 'Someone'))}</p>
 
       {!needsJoin && !readOnly && (
-        <form onSubmit={onSend} className="flex gap-2 border-t border-slate-200 bg-white p-3">
+        <form onSubmit={onSend} className="flex flex-wrap gap-2 border-t border-slate-200 bg-white p-3">
+          {uploads.length > 0 && (
+            <ul className="flex w-full flex-wrap gap-2">
+              {uploads.map((u) => (
+                <li key={u.key} className={`flex items-center gap-2 rounded border px-2 py-1 text-xs ${u.error ? 'border-red-300 text-red-700' : 'border-slate-300'}`}>
+                  <span className="max-w-40 truncate">{u.name}</span>
+                  <span>{u.error ?? (u.stored ? fileSize(u.size) : 'uploading…')}</span>
+                  <button type="button" aria-label={`Remove ${u.name}`} onClick={() => setUploads((list) => list.filter((x) => x.key !== u.key))}>✕</button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            accept={ACCEPTED_TYPES.join(',')}
+            onChange={(e) => {
+              chooseFiles([...(e.target.files ?? [])])
+              e.target.value = '' // so that choosing the same file again is noticed
+            }}
+          />
+          <button type="button" className="rounded border border-slate-300 px-3 py-2" aria-label="Attach files" onClick={() => fileInput.current?.click()}>
+            Attach
+          </button>
           <input
             className="flex-1 rounded border border-slate-300 px-3 py-2"
             placeholder={`Message ${conversationLabel(conversation)}`}
@@ -389,7 +454,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
               if (e.target.value.trim()) live.typing(conversationId)
             }}
           />
-          <button className="rounded bg-slate-900 px-4 py-2 text-white" disabled={!draft.trim()}>Send</button>
+          <button className="rounded bg-slate-900 px-4 py-2 text-white" disabled={!draft.trim() || !uploadsReady}>Send</button>
         </form>
       )}
     </section>
