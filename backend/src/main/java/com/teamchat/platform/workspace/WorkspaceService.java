@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import com.teamchat.platform.common.web.BadRequestException;
+import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.identity.api.UserDirectory;
@@ -35,6 +36,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class WorkspaceService implements WorkspaceMembership {
 
+    static final int MAX_OWNED = 3;
+
     record MemberView(UUID userId, String displayName, WorkspaceRole role, Instant joinedAt) {
     }
 
@@ -55,10 +58,14 @@ class WorkspaceService implements WorkspaceMembership {
 
     /**
      * Creates the workspace, makes the creator its owner, and (through {@link WorkspaceCreated})
-     * creates #general, all in one transaction.
+     * creates #general, all in one transaction. One person can own at most {@link #MAX_OWNED} (PRD 3.2).
      */
     @Transactional
     MyWorkspaceRow create(UUID ownerId, String name) {
+        workspaces.lockOwner(ownerId);
+        if (workspaces.countOwned(ownerId) >= MAX_OWNED) {
+            throw new ConflictException("You can own at most " + MAX_OWNED + " workspaces");
+        }
         Instant now = clock.instant();
         UUID id = UUID.randomUUID();
         String trimmed = name.strip();

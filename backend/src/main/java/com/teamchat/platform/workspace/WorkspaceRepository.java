@@ -41,6 +41,22 @@ class WorkspaceRepository {
         this.jdbc = jdbc;
     }
 
+    /**
+     * Makes this user's workspace creations run one at a time, until the transaction ends. There is no
+     * row to lock: the rule is about how many rows exist, and two requests at once could otherwise both
+     * count two and both add a third. An advisory lock is a lock on a number, here a hash of the user.
+     * (A hash shared by two users would only make one wait briefly for the other.)
+     */
+    void lockOwner(UUID ownerId) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('workspace-owner:' || :owner, 0))")
+                .param("owner", ownerId.toString()).query(rs -> { });
+    }
+
+    long countOwned(UUID ownerId) {
+        return jdbc.sql("SELECT count(*) FROM workspace WHERE owner_id = :owner")
+                .param("owner", ownerId).query(Long.class).single();
+    }
+
     void insertWorkspace(UUID id, String name, UUID ownerId, Instant now) {
         jdbc.sql("""
                 INSERT INTO workspace (id, name, owner_id, created_at)

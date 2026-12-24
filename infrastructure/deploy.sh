@@ -11,14 +11,17 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 tag="${1:?usage: deploy.sh <image-tag>}"
-echo "IMAGE_TAG=${tag}" > release.env
+export IMAGE_TAG="$tag"
 
-compose() { docker compose --env-file .env --env-file release.env "$@"; }
+compose() { docker compose --env-file .env "$@"; }
 
 compose pull --quiet
 compose up -d --wait postgres redis
 compose up -d --wait --no-deps app-1
 compose up -d --wait --no-deps app-2
 compose up -d --remove-orphans
+# Saved only now, so after a failed deploy it still names the last version that worked. Commands run by
+# hand later use it: docker compose --env-file .env --env-file release.env ...
+echo "IMAGE_TAG=${tag}" > release.env
 docker image prune -f > /dev/null
 compose ps

@@ -200,4 +200,26 @@ class WorkspaceFlowIntegrationTest {
                 {"name": "%s"}
                 """.formatted("x".repeat(81))).andExpect(status().isBadRequest());
     }
+
+    @Test
+    void onePersonCanOwnAtMostThreeWorkspacesEvenWhenCreatingThemAtOnce() throws Exception {
+        TestApi client = new TestApi(mvc);
+        TestApi.TestUser owner = client.signUp("Collector");
+        try (var threads = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            var attempts = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+            for (int i = 0; i < 8; i++) {
+                attempts.add(threads.submit(() -> client.post(owner, "/api/workspaces", "{\"name\": \"Mine\"}")
+                        .andReturn().getResponse().getStatus()));
+            }
+            var statuses = new java.util.ArrayList<Integer>();
+            for (var attempt : attempts) {
+                statuses.add(attempt.get());
+            }
+            assertThat(statuses).containsOnly(201, 409);
+            assertThat(statuses.stream().filter(s -> s == 201).count()).isEqualTo(3);
+        }
+        // Joining other people's is not limited.
+        TestApi.TestUser other = client.signUp("Other");
+        client.join(other, client.createWorkspace(other, "Theirs"), owner);
+    }
 }

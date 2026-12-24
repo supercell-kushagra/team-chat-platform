@@ -12,7 +12,8 @@ public and private channels, direct messages, and sending, editing and deleting 
 numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
 disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover;
 unread counts, typing indicators, online status, and rate limits shared by both instances.
-Not deployed yet. Attachments and search are next.
+The deployment is prepared
+([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet. Attachments and search are next.
 
 ## Stack
 
