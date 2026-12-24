@@ -47,6 +47,9 @@ public class SecurityConfig {
                 .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/csrf").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()
                 .requestMatchers("/api/**").authenticated()
+                // The WebSocket handshake is a GET carrying the session cookie. Its origin and
+                // workspace membership are checked by the realtime module (WebSocketConfig).
+                .requestMatchers("/ws").authenticated()
                 .anyRequest().denyAll())
             .csrf(csrf -> csrf.spa())
             .securityContext(context -> context.securityContextRepository(securityContextRepository()))

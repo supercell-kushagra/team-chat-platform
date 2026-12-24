@@ -1,0 +1,58 @@
+# Caddy inside the web container. It listens on plain HTTP: HTTPS is terminated by the shared "edge"
+# Caddy on the server, which forwards each hostname to the right project.
+{
+	admin off
+	auto_https off
+	servers {
+		# Requests arrive from the edge proxy over the private Docker network. Trusting it keeps the
+		# original X-Forwarded-Proto (https) and client IP instead of replacing them with "http".
+		trusted_proxies static private_ranges
+	}
+}
+
+# Both app instances. No sticky sessions: sessions are in PostgreSQL, so either can serve anyone.
+(app) {
+	reverse_proxy app-1:8080 app-2:8080 {
+		# WebSockets stay open, so count open connections instead of taking turns.
+		lb_policy least_conn
+
+		# An instance that refuses the connection (stopping, restarting) is skipped and the other one
+		# tried. Only requests that never reached an instance are repeated this way, plus GETs, so a
+		# POST is never sent twice from here.
+		lb_try_duration 5s
+		fail_duration 5s
+
+		# Readiness, not /actuator/health: that one also reports Redis, and a Redis outage must not
+		# take both instances out of service.
+		health_uri /actuator/health/readiness
+		health_interval 2s
+		health_timeout 2s
+	}
+}
+
+:80 {
+	encode zstd gzip
+
+	handle /api/* {
+		import app
+	}
+	handle /ws {
+		import app
+	}
+
+	# Only readiness is public. Metrics stay inside the server's Docker network.
+	handle /actuator/health/readiness {
+		import app
+	}
+	handle /actuator* {
+		respond 404
+	}
+
+	# The React app: real files first, otherwise index.html so client-side routes work on refresh.
+	handle {
+		root * /srv
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+}

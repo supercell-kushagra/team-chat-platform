@@ -94,6 +94,11 @@ attachment          id, uploader_id, conversation_id, message_id (null until sen
 demo_event          id, workspace_id, due_at, kind, payload
 ```
 
+Added while building step 2 (V3–V5): `workspace_member.joined_at`; `invite.created_by`, `created_at`;
+`conversation.is_default` (marks `#general`: one per workspace, can't be left or archived),
+`created_by`, `created_at`; `conversation_member.joined_at`. A unique partial index allows one
+`OWNER` row per workspace. `search_vector` arrives with search in step 6.
+
 Notes:
 
 - Invite tokens are stored only as a hash, so a database leak doesn't leak working invite links.
@@ -135,6 +140,25 @@ Why this works:
 
 Edit and delete take the same lock and bump only `last_change_seq`.
 
+**Lock order (D17).** Every write takes the conversation row lock before any other row lock. A send
+also takes a shared lock on the sender's membership row (so a removal can't complete mid-send) and
+later updates that row (read position). If the conversation lock were skipped, two sends by one user
+would deadlock: one holding the counter row and waiting for the membership row, the other holding a
+shared lock on the membership row and waiting for the counter row. The step 2 "remove the lock"
+drill produced exactly that. With the conversation lock first, writers queue in one place.
+
+**Plain SQL (D15).** The statements that matter here, `SELECT … FOR UPDATE`, `FOR SHARE`,
+`UPDATE … RETURNING`, `INSERT … ON CONFLICT DO NOTHING` and keyset pagination, are all SQL that JPA
+would only wrap in native queries. Writing them directly with `JdbcClient` keeps every statement
+visible and explainable. Both share Spring's transaction, so they mix safely.
+
+**Module events (D16).** Creating a workspace must create `#general`; joining must add the member to
+it; removal must remove them from every conversation. The workspace module publishes
+`WorkspaceCreated`, `MemberJoined` and `MemberRemoved` (in `workspace.api`); the conversation
+module listens. Listeners run synchronously inside the publisher's transaction (enforced with
+`Propagation.MANDATORY`), so both sides commit or roll back together, and the dependency runs one
+way only: conversation → workspace.
+
 ---
 
 ## 6. Real-time delivery
@@ -173,14 +197,32 @@ each instance: for each recipient with a connection on THIS instance → send th
 
 The client keeps, per open conversation, the last `change_seq` it applied.
 
-- **Gap:** an event arrives with `change_seq` higher than last + 1 → the client calls `GET /conversations/{id}/changes?after=last` and applies the result in order.
+- **Gap:** an event arrives with `change_seq` higher than last + 1 → if the missing numbers haven't arrived within a short grace period (1 s), the client calls `GET /conversations/{id}/messages/changes?after=last` and applies the result. The grace period exists because events can overtake each other (they are sent on separate threads, and with two instances through Redis), and most gaps fill themselves.
 - **Duplicate or old:** `change_seq` ≤ last → ignored. This makes delivery "at least once" on the wire and "exactly once" on screen (PRD 5.2).
-- **Reconnect:** the client first opens the WebSocket and *buffers* live events, then fetches changes, then applies the buffer. Fetching first and connecting second would lose anything sent in between.
+- **What is shown is separate from the cursor.** Every message received, from any source, is shown at once in its newest known version (a copy with a lower `change_seq` never replaces one with a higher). Only the cursor waits for contiguous numbers. A catch-up result moves the cursor to the server's `lastChangeSeq`, not by counting rows: a message changed twice comes back once, so some change numbers have no row.
+- **Reconnect (D18):** the client opens the WebSocket and fetches changes only after the server's `ready` frame. The server sends `ready` after it has registered the connection, so every event committed after the fetch's snapshot is delivered live. Fetching on the socket's "open" instead races: the handshake completes before registration, and an event committed in between would be missed both ways. Events arriving during the fetch are shown and kept until the cursor catches up.
+- **Consistent snapshots:** a history page and catch-up each read `last_change_seq` and the rows in one `REPEATABLE READ` transaction, so the cursor they return matches the rows exactly.
 - **Away too long:** more than 500 changes → the server says so, and the client reloads the latest page.
-- **Instance lost Redis:** when an instance's Redis subscription reconnects, it sends a `resync` frame to all its clients. They run the reconnect catch-up for their open conversation and refresh the sidebar.
+- **Instance lost Redis:** when an instance's Redis subscription reconnects, it sends a `resync` frame to all its clients. They run the reconnect catch-up for their open conversation and refresh the sidebar, each after a random delay of up to 2 s, because a Redis restart tells every tab at the same moment. The frame is sent on every confirmed subscription, after subscribing, for the same reason as `ready` (D18).
+- **Redis down when an instance starts:** it starts anyway, serves requests, and keeps trying to subscribe every 2 s (D20).
 - **Publish failed:** the message is committed and confirmed anyway. Others pick it up at their next event (gap detected), reconnect or resync. A metric counts failed publishes.
 
 History pages use **keyset pagination**: `WHERE seq < :before ORDER BY seq DESC LIMIT 50`, never `OFFSET`. That stays fast however deep you scroll, and new messages arriving don't shift the pages.
+
+### Frames and endpoint (step 3, D14)
+
+`GET /ws?workspaceId=…`: same-origin only (403), signed in (401), workspace member (404), else upgraded. Frames are JSON text, `{"type": …, "data": …}`:
+
+| Type | Data | Meaning |
+|---|---|---|
+| `ready` | none | The connection is registered; fetch what was missed now (D18) |
+| `message` | the message, as REST returns it, with `seq` and `changeSeq` | A message was sent, edited or deleted |
+| `workspace.removed` | `{workspaceId}` | You were removed; leave the workspace |
+| `resync` | none | This instance's Redis subscription was interrupted; catch up |
+
+The client sends nothing yet; heartbeats and "typing" arrive with presence (step 5). Close codes: 1012 on shutdown (reconnect), 4401 when the sign-in session has ended (don't reconnect). Each instance re-checks its connections' sessions every minute, which covers both sign-out and expiry.
+
+Live events are sent after commit on virtual threads, not on the request thread, so the sender's response never waits for other people's sockets.
 
 ### Slow clients
 
@@ -188,7 +230,7 @@ Each connection is wrapped in Spring's `ConcurrentWebSocketSessionDecorator` wit
 
 ### Two instances and failover (PRD 5.6)
 
-- The project's web Caddy load-balances `/api` and `/ws` across `app-1` and `app-2` with health checks. No sticky sessions are needed: sessions are in PostgreSQL and every instance can serve every user.
+- The project's web Caddy load-balances `/api` and `/ws` across `app-1` and `app-2` (fewest open connections first) with health checks on `/actuator/health/readiness`. Not `/actuator/health`: that includes Redis, so a Redis outage would take both instances out of service (D21). No sticky sessions are needed: sessions are in PostgreSQL and every instance can serve every user.
 - Stopping an instance: graceful shutdown finishes in-flight requests and closes WebSockets with code 1012 ("service restart").
 - Clients reconnect with exponential backoff and jitter (1 s, doubling, up to 30 s, randomised), land on the other instance, and catch up.
 
@@ -328,7 +370,7 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
   | web | 64 MB |
 
 - **CI/CD** as in project 1: tests on every push; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
-- **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy.
+- **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy. Old and new versions share the database meanwhile, so every migration must work with the previous version's code.
 
 ---
 
@@ -342,20 +384,27 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 
 | # | Decision | Status |
 |---|---|---|
-| D1 | Modular monolith, run as two instances sharing PostgreSQL and Redis | Proposed |
-| D2 | PostgreSQL is the source of truth; Redis holds nothing that must survive | Proposed |
-| D3 | Two counters per conversation, changed under the conversation row lock in the send transaction | Proposed |
-| D4 | REST for all commands; plain WebSocket only for push, heartbeat and typing | Proposed |
-| D5 | One Redis pub/sub channel; events carry their recipient list; publish after commit | Proposed |
-| D6 | Gap detection on `change_seq` plus catch-up endpoint; connect-then-fetch on reconnect | Proposed |
-| D7 | Presence in a Redis sorted set; atomic `ZADD`/`ZREM` results decide who announces | Proposed |
-| D8 | Token bucket in Redis via Lua; in-memory fallback when Redis is down | Proposed |
-| D9 | Uploads through the app (checked before stored); downloads by presigned GET | Proposed (amends PRD 3.8) |
-| D10 | Scheduled jobs shared across instances with `FOR UPDATE SKIP LOCKED` | Proposed |
-| D11 | WebSocket handshake accepted only from our own origin | Proposed |
-| D12 | `simple` text-search configuration for mixed Hindi–English messages | Proposed |
+| D1 | Modular monolith, run as two instances sharing PostgreSQL and Redis | Approved |
+| D2 | PostgreSQL is the source of truth; Redis holds nothing that must survive | Approved |
+| D3 | Two counters per conversation, changed under the conversation row lock in the send transaction | Approved |
+| D4 | REST for all commands; plain WebSocket only for push, heartbeat and typing | Approved |
+| D5 | One Redis pub/sub channel; events carry their recipient list; publish after commit | Approved |
+| D6 | Gap detection on `change_seq` plus catch-up endpoint; connect-then-fetch on reconnect | Approved |
+| D7 | Presence in a Redis sorted set; atomic `ZADD`/`ZREM` results decide who announces | Approved |
+| D8 | Token bucket in Redis via Lua; in-memory fallback when Redis is down | Approved |
+| D9 | Uploads through the app (checked before stored); downloads by presigned GET | Approved (amends PRD 3.8) |
+| D10 | Scheduled jobs shared across instances with `FOR UPDATE SKIP LOCKED` | Approved |
+| D11 | WebSocket handshake accepted only from our own origin | Approved |
+| D12 | `simple` text-search configuration for mixed Hindi–English messages | Approved |
 | D13 | Object-store server chosen in the attachments slice (ARM, presigned GET, ~128 MB) | *Deferred* |
-| D14 | Frontend state library and exact frame formats chosen in their slices | *Deferred* |
+| D14 | Frame formats: decided in step 3 (§6). No state library: React state plus a small sync class per conversation | Proposed (step 3) |
+| D15 | Plain SQL (`JdbcClient`) in workspace, conversation and messaging; JPA stays in identity | Approved (step 2) |
+| D16 | Workspace changes reach the conversation module as synchronous in-transaction events | Approved (step 2) |
+| D17 | Lock order for every write: conversation row first, then membership rows | Approved (step 2) |
+| D18 | Server sends `ready` after registering a connection; clients catch up only after it | Proposed (step 3) |
+| D19 | Clients wait 1 s for a missing change number before fetching; display and cursor are tracked separately | Proposed (step 3) |
+| D20 | Redis may be down at any time, start-up included: the subscription is retried in the background, publishes fail at once instead of queueing, reconnects are tried at least every 2 s | Proposed (step 4) |
+| D21 | Load balancer and deploys use readiness, which excludes Redis | Proposed (step 4) |
 
 ---
 

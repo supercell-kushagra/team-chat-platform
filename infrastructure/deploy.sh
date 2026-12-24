@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Runs on the server, in /srv/team-chat. Deploys (or rolls back to) one image tag:
+#   ./deploy.sh <git-commit-sha>
+# The app instances are replaced one at a time, and the second only once the first is healthy, so one
+# is always serving. If the first doesn't become healthy, the script stops there and the old version
+# keeps running on the second.
+#
+# During a deploy the old and new versions run side by side against one database, so every migration
+# must work with the previous version's code (add first, remove in a later release).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+tag="${1:?usage: deploy.sh <image-tag>}"
+echo "IMAGE_TAG=${tag}" > release.env
+
+compose() { docker compose --env-file .env --env-file release.env "$@"; }
+
+compose pull --quiet
+compose up -d --wait postgres redis
+compose up -d --wait --no-deps app-1
+compose up -d --wait --no-deps app-2
+compose up -d --remove-orphans
+docker image prune -f > /dev/null
+compose ps

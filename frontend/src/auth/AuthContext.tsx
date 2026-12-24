@@ -13,6 +13,8 @@ type AuthState = {
   login: (email: string, password: string) => Promise<void>
   register: (email: string, password: string, displayName: string) => Promise<void>
   logout: () => Promise<void>
+  /** Asks the server again who is signed in, e.g. after the live connection reports the session ended. */
+  refresh: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthState | null>(null)
@@ -21,17 +23,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<CurrentUser | null>(null)
   const [loading, setLoading] = useState(true)
 
-  // On start-up, ask the server who is signed in. A 401 simply means "nobody".
+  // Ask the server who is signed in. A 401 simply means "nobody".
+  const refresh = useCallback(
+    () =>
+      api<CurrentUser>('/api/auth/me')
+        .then(setUser)
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && error.status === 401) {
+            setUser(null)
+          } else {
+            console.error(error)
+          }
+        }),
+    [],
+  )
+
   useEffect(() => {
-    api<CurrentUser>('/api/auth/me')
-      .then(setUser)
-      .catch((error: unknown) => {
-        if (!(error instanceof ApiError && error.status === 401)) {
-          console.error(error)
-        }
-      })
-      .finally(() => setLoading(false))
-  }, [])
+    void refresh().finally(() => setLoading(false))
+  }, [refresh])
 
   const login = useCallback(async (email: string, password: string) => {
     setUser(await api<CurrentUser>('/api/auth/login', { method: 'POST', body: { email, password } }))
@@ -47,7 +56,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null)
   }, [])
 
-  const value = useMemo(() => ({ user, loading, login, register, logout }), [user, loading, login, register, logout])
+  const value = useMemo(
+    () => ({ user, loading, login, register, logout, refresh }),
+    [user, loading, login, register, logout, refresh],
+  )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

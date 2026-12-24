@@ -7,7 +7,11 @@ The focus is delivery guarantees that hold across two app instances: a confirmed
 lost, never duplicated and appears in the same order for everyone, and a client that drops its
 connection catches up on exactly what it missed. See [the architecture](docs/architecture/ARCHITECTURE.md).
 
-**Status:** in development. Step 1 of 8 (skeleton: sign-up, sign-in, sessions, CI) is done.
+**Status:** in development. Steps 1–4 of 8 are done: accounts and sessions; workspaces, invite links,
+public and private channels, direct messages, and sending, editing and deleting messages with gapless
+numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
+disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover.
+Not deployed yet. Unread counts, typing, online status and rate limits are next.
 
 ## Stack
 
@@ -24,8 +28,21 @@ cd backend && ./mvnw spring-boot:run                          # API on http://lo
 cd frontend && npm install && npm run dev                     # app on http://localhost:5173
 ```
 
+## Run two instances locally
+
+The production stack (two app instances behind Caddy) on http://localhost:8088, and a check that stops
+each instance in turn while two people chat, then verifies that no confirmed message was lost,
+repeated or misnumbered:
+
+```bash
+export IMAGE_TAG=local DB_PASSWORD=local-only
+docker compose -f infrastructure/compose.prod.yaml -f infrastructure/compose.stack.yaml up -d --build --wait
+node infrastructure/failover-check.mjs
+```
+
 ## Tests
 
 ```bash
-cd backend && ./mvnw verify    # unit, integration (Testcontainers) and architecture tests
+cd backend && ./mvnw verify    # unit, integration (Testcontainers), real-server WebSocket and architecture tests
+cd frontend && npm test        # unit tests for the client's ordering, gap and catch-up rules
 ```

@@ -31,7 +31,7 @@ jobs:
       - run: ./mvnw --batch-mode verify
 
   frontend:
-    name: Frontend (type-check, lint, build)
+    name: Frontend (type-check, lint, unit tests, build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,4 +45,5 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       - run: npm run build

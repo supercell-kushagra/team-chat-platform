@@ -1,0 +1,157 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, Navigate, useNavigate, useParams } from 'react-router'
+import { ApiError } from '../api/client'
+import { chat, conversationLabel, type Conversation, type Member, type Workspace } from '../api/chat'
+import { useAuth } from '../auth/AuthContext'
+import { ConversationView } from '../chat/ConversationView'
+import { ChannelsPanel, InvitesPanel, MembersPanel } from '../chat/WorkspacePanels'
+import { LiveSocket, type LiveStatus } from '../realtime/liveSocket'
+
+export function WorkspacePage() {
+  const { workspaceId = '', conversationId, panel } = useParams()
+  const { user, refresh: refreshUser } = useAuth()
+  const navigate = useNavigate()
+  const [workspace, setWorkspace] = useState<Workspace | null>(null)
+  const [sidebar, setSidebar] = useState<Conversation[]>([])
+  const [members, setMembers] = useState<Member[]>([])
+  const [missing, setMissing] = useState(false)
+  const [removed, setRemoved] = useState(false)
+  const [liveStatus, setLiveStatus] = useState<LiveStatus>('connecting')
+  const sidebarIds = useRef(new Set<string>())
+
+  const refresh = useCallback(
+    () =>
+      Promise.all([chat.workspace(workspaceId), chat.sidebar(workspaceId), chat.members(workspaceId)])
+        .then(([w, s, m]) => {
+          setWorkspace(w)
+          setSidebar(s)
+          setMembers(m)
+        })
+        .catch((err: unknown) => {
+          if (err instanceof ApiError && err.status === 404) setMissing(true)
+        }),
+    [workspaceId],
+  )
+
+  useEffect(() => {
+    refresh()
+  }, [refresh])
+
+  useEffect(() => {
+    sidebarIds.current = new Set(sidebar.map((c) => c.id))
+  }, [sidebar])
+
+  // One live connection per tab, for this workspace (ARCHITECTURE §6). Created here, connected in
+  // the effect below.
+  const live = useMemo(
+    () =>
+      new LiveSocket(workspaceId, {
+        checkAccess: () =>
+          chat.workspace(workspaceId).then(
+            () => 'retry' as const,
+            (err: unknown) => (err instanceof ApiError && (err.status === 401 || err.status === 404) ? 'stop' : 'retry'),
+          ),
+        onStatus: setLiveStatus,
+        onStopped: (reason) => (reason === 'signed-out' ? void refreshUser() : setRemoved(true)),
+      }),
+    [workspaceId, refreshUser],
+  )
+
+  useEffect(() => {
+    const socket = live
+    const unsubscribe = socket.subscribe((event) => {
+      if (event.kind === 'ready') {
+        // Back after a disconnect: the sidebar may have missed new DMs or channels.
+        void refresh()
+      } else if (event.frame.type === 'workspace.removed') {
+        socket.close()
+        setRemoved(true)
+      } else if (event.frame.type === 'message' && !sidebarIds.current.has(event.frame.data.conversationId)) {
+        // A conversation we don't show yet, e.g. someone's first DM to us.
+        void refresh()
+      }
+    })
+    const online = () => socket.reconnectNow()
+    window.addEventListener('online', online)
+    socket.connect()
+    return () => {
+      window.removeEventListener('online', online)
+      unsubscribe()
+      socket.close()
+    }
+  }, [live, refresh])
+
+  if (removed) {
+    return <p className="mt-16 text-center text-slate-600">You're no longer a member of this workspace. <Link className="text-blue-700" to="/">Back</Link></p>
+  }
+  if (missing) {
+    return <p className="mt-16 text-center text-slate-600">This workspace doesn't exist, or you're not a member. <Link className="text-blue-700" to="/">Back</Link></p>
+  }
+  if (!workspace) {
+    return <p className="mt-16 text-center text-slate-500">Loading…</p>
+  }
+
+  const general = sidebar.find((c) => c.defaultChannel)
+  if (!conversationId && !panel && general) {
+    return <Navigate to={`/w/${workspaceId}/c/${general.id}`} replace />
+  }
+
+  const isOwner = workspace.role === 'OWNER'
+  const channels = sidebar.filter((c) => c.kind === 'CHANNEL')
+  const dms = sidebar.filter((c) => c.kind === 'DM')
+
+  async function openDm(userId: string) {
+    const dm = await chat.openDm(workspaceId, userId)
+    await refresh()
+    navigate(`/w/${workspaceId}/c/${dm.id}`)
+  }
+
+  const link = (to: string, label: string, active: boolean) => (
+    <Link to={to} className={`block truncate rounded px-2 py-1 text-sm ${active ? 'bg-slate-700 text-white' : 'text-slate-200 hover:bg-slate-800'}`}>
+      {label}
+    </Link>
+  )
+
+  return (
+    <div className="-mx-4 flex h-[calc(100vh-57px)]">
+      <nav className="w-60 shrink-0 overflow-y-auto bg-slate-900 p-3">
+        <Link to="/" className="block font-semibold text-white">{workspace.name}</Link>
+        <p className={`mb-4 text-xs ${liveStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'}`}>
+          {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
+        </p>
+        <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
+        {channels.map((c) => link(`/w/${workspaceId}/c/${c.id}`, conversationLabel(c), c.id === conversationId))}
+        {link(`/w/${workspaceId}/p/channels`, '+ Browse channels', panel === 'channels')}
+        <p className="mb-1 mt-4 text-xs uppercase tracking-wide text-slate-400">Direct messages</p>
+        {dms.map((c) => link(`/w/${workspaceId}/c/${c.id}`, conversationLabel(c), c.id === conversationId))}
+        {link(`/w/${workspaceId}/p/members`, 'Members', panel === 'members')}
+        {isOwner && link(`/w/${workspaceId}/p/invites`, 'Invite people', panel === 'invites')}
+      </nav>
+      <div className="min-w-0 flex-1 bg-slate-50">
+        {conversationId ? (
+          <ConversationView
+            key={conversationId}
+            conversationId={conversationId}
+            live={live}
+            members={members}
+            isOwner={isOwner}
+            onChanged={() => void refresh()}
+          />
+        ) : panel === 'channels' ? (
+          <ChannelsPanel workspaceId={workspaceId} isOwner={isOwner} onChanged={refresh} />
+        ) : panel === 'members' ? (
+          <MembersPanel
+            workspaceId={workspaceId}
+            members={members}
+            currentUserId={user?.id ?? ''}
+            isOwner={isOwner}
+            onOpenDm={(id) => void openDm(id)}
+            onChanged={refresh}
+          />
+        ) : panel === 'invites' && isOwner ? (
+          <InvitesPanel workspaceId={workspaceId} />
+        ) : null}
+      </div>
+    </div>
+  )
+}

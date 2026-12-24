@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, Navigate } from 'react-router'
 import { ApiError } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
+import { takeReturnTo } from '../auth/returnTo'
 
 type Mode = 'login' | 'register'
 
@@ -14,7 +15,7 @@ export function AuthPage({ mode }: { mode: Mode }) {
   const [submitting, setSubmitting] = useState(false)
 
   if (user) {
-    return <Navigate to="/" replace />
+    return <Navigate to={takeReturnTo()} replace />
   }
 
   async function onSubmit(event: FormEvent) {

@@ -78,6 +78,10 @@ class UserAccount implements Persistable<UUID> {
         return email;
     }
 
+    String getDisplayName() {
+        return displayName;
+    }
+
     String getPasswordHash() {
         return passwordHash;
     }

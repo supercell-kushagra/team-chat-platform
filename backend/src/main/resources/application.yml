@@ -16,6 +16,13 @@ spring:
     jdbc:
       # Session tables are created by Flyway (V1), never by Spring Session.
       initialize-schema: never
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:26379}
+      # Redis only carries hints: better to lose one than to wait long for it.
+      connect-timeout: 2s
+      timeout: 2s
   mvc:
     problemdetails:
       enabled: true
@@ -41,5 +48,8 @@ management:
         include: health,info,prometheus
   endpoint:
     health:
+      # Load balancers and deploys must use /actuator/health/readiness. The plain /actuator/health also
+      # includes Redis, which may be down while the app still works: using it would take both
+      # instances out of service over a Redis outage.
       probes:
         enabled: true

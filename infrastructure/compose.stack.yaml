@@ -1,0 +1,27 @@
+# Runs the production stack on a laptop, built from this checkout, at http://localhost:8088:
+#   docker compose -f infrastructure/compose.prod.yaml -f infrastructure/compose.stack.yaml up -d --build --wait
+#   node infrastructure/failover-check.mjs
+# Its own project name and database volume, so it never touches the development database.
+name: chat-stack
+
+services:
+  # The password is for this throwaway local database only.
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: local-only
+  app-1: &local-app
+    image: chat-stack-backend
+    build: ../backend
+    environment: &local-env
+      DB_PASSWORD: local-only
+      SESSION_COOKIE_SECURE: "false"
+  app-2:
+    image: chat-stack-backend
+    environment: *local-env
+  web:
+    image: chat-stack-web
+    build: ../frontend
+    ports: ["127.0.0.1:8088:80"]
+
+networks:
+  edge: !override {}

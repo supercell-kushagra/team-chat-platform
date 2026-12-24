@@ -1,0 +1,129 @@
+package com.teamchat.platform.realtime;
+
+import java.io.IOException;
+import java.util.Collection;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+import com.teamchat.platform.realtime.api.FrameTypes;
+
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+
+/**
+ * The open connections on this instance, by user. Delivering an event means: for each recipient,
+ * send the frame to their connections for that workspace. Users with no connection here are
+ * skipped: the other instance receives the same event from Redis and serves them.
+ *
+ * <p>On shutdown it closes every connection with 1012 ("service restart") before the web server
+ * stops, so clients reconnect (to the other instance) and catch up.
+ */
+@Component
+class ConnectionRegistry implements SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(ConnectionRegistry.class);
+
+    private static final TextMessage RESYNC = new TextMessage("{\"type\":\"" + FrameTypes.RESYNC + "\"}");
+
+    private final Map<UUID, Set<Connection>> byUser = new ConcurrentHashMap<>();
+    private final Map<String, Connection> byId = new ConcurrentHashMap<>();
+    private volatile boolean running;
+
+    ConnectionRegistry(MeterRegistry meters) {
+        Gauge.builder("chat.ws.connections", byId, Map::size)
+                .description("Open WebSocket connections on this instance")
+                .register(meters);
+    }
+
+    void add(Connection connection) {
+        byId.put(connection.id(), connection);
+        byUser.computeIfAbsent(connection.userId(), id -> ConcurrentHashMap.newKeySet()).add(connection);
+    }
+
+    void remove(String connectionId) {
+        Connection connection = byId.remove(connectionId);
+        if (connection == null) {
+            return;
+        }
+        // compute() runs atomically per key, so a concurrent add() for the same user can't be lost.
+        byUser.computeIfPresent(connection.userId(), (id, set) -> {
+            set.remove(connection);
+            return set.isEmpty() ? null : set;
+        });
+    }
+
+    void deliver(UUID workspaceId, Collection<UUID> recipients, String frame) {
+        TextMessage message = new TextMessage(frame);
+        for (UUID userId : recipients) {
+            for (Connection connection : byUser.getOrDefault(userId, Set.of())) {
+                if (connection.workspaceId().equals(workspaceId)) {
+                    send(connection, message);
+                }
+            }
+        }
+    }
+
+    /** Tells every connection here that events may have been missed (FrameTypes.RESYNC). */
+    void resyncAll() {
+        all().forEach(connection -> send(connection, RESYNC));
+    }
+
+    List<Connection> all() {
+        return List.copyOf(byId.values());
+    }
+
+    int size() {
+        return byId.size();
+    }
+
+    private void send(Connection connection, TextMessage message) {
+        try {
+            connection.session().sendMessage(message);
+        } catch (IOException | RuntimeException e) {
+            // Includes the decorator's SessionLimitExceededException: the client is too slow, and the
+            // decorator has already closed it. Either way the client reconnects and catches up.
+            log.debug("Could not send to connection {}: {}", connection.id(), e.toString());
+            close(connection, CloseStatus.SERVER_ERROR);
+        }
+    }
+
+    void close(Connection connection, CloseStatus status) {
+        remove(connection.id());
+        try {
+            connection.session().close(status);
+        } catch (IOException | RuntimeException e) {
+            log.debug("Could not close connection {}: {}", connection.id(), e.toString());
+        }
+    }
+
+    @Override
+    public void start() {
+        running = true;
+    }
+
+    /** Runs before the web server's graceful shutdown (higher phases stop first). */
+    @Override
+    public void stop() {
+        running = false;
+        List<Connection> open = all();
+        open.forEach(c -> close(c, CloseStatus.SERVICE_RESTARTED));
+        if (!open.isEmpty()) {
+            log.info("Closed {} WebSocket connections for shutdown", open.size());
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+}
