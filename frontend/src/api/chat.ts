@@ -22,6 +22,8 @@ export type Conversation = {
   lastReadSeq: number | null
   otherUser: UserSummary | null
   memberCount: number | null
+  /** Sidebar only; stops at 100. */
+  unreadCount: number | null
 }
 
 export type Message = {
@@ -71,6 +73,10 @@ export const chat = {
   addToConversation: (id: string, userId: string) =>
     api<void>(`/api/conversations/${id}/members`, { method: 'POST', body: { userId } }),
   archive: (id: string) => api<Conversation>(`/api/conversations/${id}/archive`, { method: 'POST' }),
+
+  markRead: (id: string, seq: number) =>
+    api<{ lastReadSeq: number }>(`/api/conversations/${id}/read`, { method: 'POST', body: { seq } }),
+  presence: (workspaceId: string) => api<{ online: string[] }>(`/api/workspaces/${workspaceId}/presence`),
 
   history: (conversationId: string, before?: number, limit = 50) =>
     api<MessagePage>(

@@ -1,5 +1,7 @@
 package com.teamchat.platform.identity;
 
+import com.teamchat.platform.common.ratelimit.RateLimit;
+import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,6 +28,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -39,11 +45,14 @@ class AuthController {
     private final UserAccountService accounts;
     private final AuthenticationManager authenticationManager;
     private final SecurityContextRepository securityContextRepository;
+    private final RateLimiter rateLimiter;
     private final SecurityContextHolderStrategy contextHolder = SecurityContextHolder.getContextHolderStrategy();
 
     AuthController(UserAccountService accounts,
                    AuthenticationManager authenticationManager,
-                   SecurityContextRepository securityContextRepository) {
+                   SecurityContextRepository securityContextRepository,
+                   RateLimiter rateLimiter) {
+        this.rateLimiter = rateLimiter;
         this.accounts = accounts;
         this.authenticationManager = authenticationManager;
         this.securityContextRepository = securityContextRepository;
@@ -76,11 +85,25 @@ class AuthController {
     UserResponse login(@Valid @RequestBody LoginRequest request,
                        HttpServletRequest httpRequest,
                        HttpServletResponse httpResponse) {
+        // Before the password is checked: an attempt over the limit learns nothing, not even whether
+        // the password was right, and costs no BCrypt work.
+        rateLimiter.check(RateLimit.SIGN_IN, signInSubject(request.email(), httpRequest.getRemoteAddr()));
         // Throws AuthenticationException on bad credentials; mapped to 401 by IdentityExceptionHandler.
         authenticationManager.authenticate(
                 UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password()));
 
         return response(signIn(accounts.findAuthenticatedUser(request.email()), httpRequest, httpResponse));
+    }
+
+    /** Email and address together (PRD 4), hashed so that no email addresses are stored in Redis. */
+    private static String signInSubject(String email, String address) {
+        String subject = UserAccountService.normalizeEmail(email) + "|" + address;
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(subject.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e); // every Java platform has SHA-256
+        }
     }
 
     private AuthenticatedUser signIn(AuthenticatedUser user, HttpServletRequest httpRequest, HttpServletResponse httpResponse) {

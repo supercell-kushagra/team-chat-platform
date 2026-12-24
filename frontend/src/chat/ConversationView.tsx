@@ -14,6 +14,18 @@ type Pending = { clientMessageId: string; body: string; since: number; state: 's
 const SEND_GIVE_UP_MS = 60_000
 const SEND_RETRY_EVERY_MS = 3000
 
+/** "Is typing" disappears this long after the last sign of it (PRD 3.6). */
+const TYPING_SHOWN_MS = 5000
+
+/** Messages arriving in a burst are marked read together. */
+const MARK_READ_DELAY_MS = 300
+
+function failureText(err: unknown): string {
+  if (isTransient(err)) return 'Not sent: check your connection'
+  const { status, retryAfter, message } = err as ApiError
+  return status === 429 ? `Slow down: try again in ${retryAfter ?? 'a few'} s` : message
+}
+
 /** No answer at all, or the proxy saying the app is unavailable: worth trying again. */
 function isTransient(err: unknown): boolean {
   return !(err instanceof ApiError) || err.status === 502 || err.status === 503 || err.status === 504
@@ -25,9 +37,10 @@ type Props = {
   members: Member[]
   isOwner: boolean
   onChanged: () => void
+  onRead: (conversationId: string, seq: number) => void
 }
 
-export function ConversationView({ conversationId, live, members, isOwner, onChanged }: Props) {
+export function ConversationView({ conversationId, live, members, isOwner, onChanged, onRead }: Props) {
   const { user } = useAuth()
   const [conversation, setConversation] = useState<Conversation | null>(null)
   const [view, setView] = useState<SyncView>({ messages: [], hasMore: false, loaded: false })
@@ -40,6 +53,9 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
   const syncRef = useRef<ConversationSync | null>(null)
   const pendingRef = useRef<Pending[]>([])
   const inFlight = useRef(new Set<string>())
+
+  const [typing, setTyping] = useState<ReadonlySet<string>>(new Set())
+  const typingTimers = useRef(new Map<string, number>())
 
   const names = new Map(members.map((m) => [m.userId, m.displayName]))
   const messages = view.messages
@@ -73,8 +89,8 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
         updatePending(item.clientMessageId, () => null)
       } catch (err) {
         if (isTransient(err) && Date.now() - item.since < SEND_GIVE_UP_MS) return // still "sending…"
-        const reason = isTransient(err) ? 'Not sent: check your connection' : (err as ApiError).message
-        updatePending(item.clientMessageId, (p) => ({ ...p, state: 'failed', error: reason }))
+        // The text stays on screen with a Retry button, so being told to slow down loses nothing.
+        updatePending(item.clientMessageId, (p) => ({ ...p, state: 'failed', error: failureText(err) }))
       } finally {
         inFlight.current.delete(item.clientMessageId)
       }
@@ -87,6 +103,26 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       if (p.state === 'sending') void deliver(p)
     }
   }, [deliver])
+
+  const setTypingFor = useCallback(function update(userId: string, isTyping: boolean) {
+    window.clearTimeout(typingTimers.current.get(userId))
+    typingTimers.current.delete(userId)
+    if (isTyping) {
+      typingTimers.current.set(userId, window.setTimeout(() => update(userId, false), TYPING_SHOWN_MS))
+    }
+    setTyping((now) => {
+      if (now.has(userId) === isTyping) return now
+      const next = new Set(now)
+      if (isTyping) next.add(userId)
+      else next.delete(userId)
+      return next
+    })
+  }, [])
+
+  useEffect(() => {
+    const timers = typingTimers.current
+    return () => timers.forEach((timer) => window.clearTimeout(timer))
+  }, [])
 
   // The parent gives this component key={conversationId}, so switching conversations mounts a fresh
   // one with empty state; nothing needs resetting here.
@@ -124,6 +160,9 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
         retryPending()
       } else if (event.frame.type === 'message' && event.frame.data.conversationId === conversationId) {
         sync.receive(event.frame.data)
+        setTypingFor(event.frame.data.senderId, false)
+      } else if (event.frame.type === 'typing' && event.frame.data.conversationId === conversationId) {
+        setTypingFor(event.frame.data.userId, true)
       }
     })
     const timer = window.setInterval(retryPending, SEND_RETRY_EVERY_MS)
@@ -132,12 +171,33 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       unsubscribe()
       sync.stop()
     }
-  }, [conversationId, live, retryPending])
+  }, [conversationId, live, retryPending, setTypingFor])
 
   const lastSeq = messages.at(-1)?.seq
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [lastSeq, pending.length])
+
+  // Read means shown on a visible tab: a background tab must not clear the count (PRD 3.7).
+  const joined = conversation?.joined === true
+  useEffect(() => {
+    if (!joined || lastSeq === undefined) return
+    let timer: number | undefined
+    const markIfVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        // If this fails, the next message, or coming back to the tab, tries again.
+        chat.markRead(conversationId, lastSeq).then((r) => onRead(conversationId, r.lastReadSeq)).catch(() => {})
+      }, MARK_READ_DELAY_MS)
+    }
+    markIfVisible()
+    document.addEventListener('visibilitychange', markIfVisible)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', markIfVisible)
+    }
+  }, [conversationId, joined, lastSeq, onRead])
 
   async function loadOlder() {
     const first = messages[0]
@@ -315,6 +375,8 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
         )}
       </div>
 
+      <p className="h-5 px-4 text-xs text-slate-500" aria-live="polite">{typingText([...typing].map((id) => names.get(id) ?? 'Someone'))}</p>
+
       {!needsJoin && !readOnly && (
         <form onSubmit={onSend} className="flex gap-2 border-t border-slate-200 bg-white p-3">
           <input
@@ -322,13 +384,23 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
             placeholder={`Message ${conversationLabel(conversation)}`}
             value={draft}
             maxLength={4000}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              if (e.target.value.trim()) live.typing(conversationId)
+            }}
           />
           <button className="rounded bg-slate-900 px-4 py-2 text-white" disabled={!draft.trim()}>Send</button>
         </form>
       )}
     </section>
   )
+}
+
+function typingText(names: string[]): string {
+  if (names.length === 0) return ''
+  if (names.length === 1) return `${names[0]} is typing…`
+  if (names.length === 2) return `${names[0]} and ${names[1]} are typing…`
+  return 'Several people are typing…'
 }
 
 function AddPeople({ conversationId, members, onAdded }: { conversationId: string; members: Member[]; onAdded: () => void }) {

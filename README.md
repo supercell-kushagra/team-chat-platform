@@ -7,11 +7,12 @@ The focus is delivery guarantees that hold across two app instances: a confirmed
 lost, never duplicated and appears in the same order for everyone, and a client that drops its
 connection catches up on exactly what it missed. See [the architecture](docs/architecture/ARCHITECTURE.md).
 
-**Status:** in development. Steps 1–4 of 8 are done: accounts and sessions; workspaces, invite links,
+**Status:** in development. Steps 1–5 of 8 are done: accounts and sessions; workspaces, invite links,
 public and private channels, direct messages, and sending, editing and deleting messages with gapless
 numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
-disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover.
-Not deployed yet. Unread counts, typing, online status and rate limits are next.
+disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover;
+unread counts, typing indicators, online status, and rate limits shared by both instances.
+Not deployed yet. Attachments and search are next.
 
 ## Stack
 

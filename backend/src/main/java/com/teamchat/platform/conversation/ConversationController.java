@@ -10,6 +10,7 @@ import com.teamchat.platform.identity.api.UserSummary;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 import org.springframework.http.HttpStatus;
@@ -28,6 +29,13 @@ class ConversationController {
     }
 
     record UserRequest(@NotNull UUID userId) {
+    }
+
+    /** {@code seq}: the newest message shown. */
+    record ReadRequest(@NotNull @PositiveOrZero Long seq) {
+    }
+
+    record ReadResponse(long lastReadSeq) {
     }
 
     private final ConversationService conversations;
@@ -90,5 +98,11 @@ class ConversationController {
     @PostMapping("/api/conversations/{conversationId}/archive")
     ConversationView archive(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId) {
         return conversations.archive(conversationId, user.id());
+    }
+
+    @PostMapping("/api/conversations/{conversationId}/read")
+    ReadResponse markRead(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId,
+                          @Valid @RequestBody ReadRequest request) {
+        return new ReadResponse(conversations.markRead(conversationId, user.id(), request.seq()));
     }
 }

@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const BASE = 'http://localhost:8088'
-const SEND_EVERY_MS = 200
+// Just under the send limit of one per second (PRD 4), which applies here as to anyone.
+const SEND_EVERY_MS = 1050
 const here = dirname(fileURLToPath(import.meta.url))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -76,6 +77,7 @@ class User {
     socket.onmessage = async ({ data }) => {
       const frame = JSON.parse(data)
       if (frame.type === 'message') this.show(frame.data)
+      if (frame.type === 'ping') socket.send('{"type":"heartbeat"}')
       if (frame.type === 'ready') this.connections++
       if (frame.type === 'ready' || frame.type === 'resync') {
         await this.catchUp(conversationId).catch(() => socket.close())
@@ -97,7 +99,7 @@ class User {
     this.seen.set(message.seq, message.body)
   }
 
-  // A send without an answer, or answered by the proxy, is repeated with the same ID.
+  // A send without an answer, answered by the proxy, or told to slow down is repeated with the same ID.
   async send(conversationId, body) {
     const clientMessageId = randomUUID()
     const started = Date.now()
@@ -108,7 +110,7 @@ class User {
         this.sends.slowestMs = Math.max(this.sends.slowestMs, Date.now() - started)
         return
       } catch (error) {
-        if (error.status && ![502, 503, 504].includes(error.status)) throw error
+        if (error.status && ![429, 502, 503, 504].includes(error.status)) throw error
         this.sends.retried++
         await sleep(300)
       }

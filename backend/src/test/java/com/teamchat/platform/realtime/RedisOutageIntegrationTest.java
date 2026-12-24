@@ -38,7 +38,7 @@ import org.testcontainers.containers.GenericContainer;
  * own Redis container, on a fixed host port, because a restarted container would otherwise get a new
  * port and look like a different server.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "chat.rate-limit.enabled=true")
 @AutoConfigureMockMvc
 @Import(PostgresTestConfiguration.class)
 class RedisOutageIntegrationTest {
@@ -138,6 +138,24 @@ class RedisOutageIntegrationTest {
             if (!redisBack) {
                 startRedis();
             }
+        }
+    }
+
+    @Test
+    void limitsStillApplyInMemoryWithoutRedis() throws Exception {
+        stopRedis();
+        try {
+            int status = 201;
+            int stored = -1;
+            for (int i = 0; i < 40 && status == 201; i++) {
+                status = api.send(asha, general, UUID.randomUUID(), "hi").andReturn().getResponse().getStatus();
+                stored++;
+            }
+            assertThat(status).isEqualTo(429);
+            assertThat(stored).isGreaterThanOrEqualTo(10);
+            assertThat(meters.get("chat.ratelimit.fallback").counter().count()).isPositive();
+        } finally {
+            startRedis();
         }
     }
 

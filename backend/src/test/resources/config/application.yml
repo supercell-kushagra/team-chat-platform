@@ -1,0 +1,5 @@
+# Added on top of the main application.yml in tests.
+# Most tests send faster than a person may. Tests about the limits turn them back on.
+chat:
+  rate-limit:
+    enabled: false

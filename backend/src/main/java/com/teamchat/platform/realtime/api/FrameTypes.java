@@ -23,6 +23,18 @@ public final class FrameTypes {
      */
     public static final String RESYNC = "resync";
 
+    /** The user's read position moved, perhaps in another tab. {@code {conversationId, lastReadSeq}} */
+    public static final String READ_UPDATED = "read.updated";
+
+    /** A member came online or went offline. {@code {userId, online}} */
+    public static final String PRESENCE = "presence";
+
+    /** Someone is typing. {@code {conversationId, userId}} Clients hide it after 5 seconds. */
+    public static final String TYPING = "typing";
+
+    /** Are you there? The client answers with a {@code heartbeat} frame. */
+    public static final String PING = "ping";
+
     private FrameTypes() {
     }
 }

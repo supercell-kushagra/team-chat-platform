@@ -1,5 +1,6 @@
 package com.teamchat.platform.realtime.api;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -13,4 +14,7 @@ import java.util.UUID;
 public interface ConnectionGate {
 
     boolean mayConnect(UUID workspaceId, UUID userId);
+
+    /** Everyone in the workspace now: who sees online status, and whose status is shown. */
+    Set<UUID> memberIds(UUID workspaceId);
 }

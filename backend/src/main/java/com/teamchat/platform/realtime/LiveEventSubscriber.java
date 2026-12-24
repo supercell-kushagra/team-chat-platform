@@ -26,10 +26,12 @@ class LiveEventSubscriber implements MessageListener, SubscriptionListener {
     private static final Logger log = LoggerFactory.getLogger(LiveEventSubscriber.class);
 
     private final ConnectionRegistry registry;
+    private final Presence presence;
     private final JsonMapper json;
 
-    LiveEventSubscriber(ConnectionRegistry registry, JsonMapper json) {
+    LiveEventSubscriber(ConnectionRegistry registry, Presence presence, JsonMapper json) {
         this.registry = registry;
+        this.presence = presence;
         this.json = json;
     }
 
@@ -47,6 +49,11 @@ class LiveEventSubscriber implements MessageListener, SubscriptionListener {
     public void onChannelSubscribed(byte[] channel, long count) {
         log.info("Subscribed to {}; asking {} connections to catch up",
                 new String(channel, StandardCharsets.UTF_8), registry.size());
-        Thread.startVirtualThread(registry::resyncAll);
+        Thread.startVirtualThread(() -> {
+            // If Redis restarted, the online list is empty. Put this instance's users back before
+            // clients reload it, or everyone would look offline until the next ping.
+            registry.all().forEach(c -> presence.beat(c.workspaceId(), c.userId()));
+            registry.resyncAll();
+        });
     }
 }

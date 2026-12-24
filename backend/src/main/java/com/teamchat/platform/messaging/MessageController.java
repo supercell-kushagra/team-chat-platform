@@ -3,6 +3,8 @@ package com.teamchat.platform.messaging;
 import java.util.List;
 import java.util.UUID;
 
+import com.teamchat.platform.common.ratelimit.RateLimit;
+import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
 import jakarta.validation.Valid;
@@ -48,9 +50,11 @@ class MessageController {
     }
 
     private final MessageService messages;
+    private final RateLimiter rateLimiter;
 
-    MessageController(MessageService messages) {
+    MessageController(MessageService messages, RateLimiter rateLimiter) {
         this.messages = messages;
+        this.rateLimiter = rateLimiter;
     }
 
     /** 201 when stored now; 200 when this is a retry of a message already stored. Same body either way. */
@@ -58,6 +62,7 @@ class MessageController {
     ResponseEntity<MessageView> send(@AuthenticationPrincipal AuthenticatedUser user,
                                          @PathVariable UUID conversationId,
                                          @Valid @RequestBody SendRequest request) {
+        rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
         var result = messages.send(conversationId, user.id(), request.clientMessageId(), request.body());
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(MessageView.of(result.message()));
@@ -87,6 +92,7 @@ class MessageController {
     @PatchMapping("/{messageId}")
     MessageView edit(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId,
                          @PathVariable UUID messageId, @Valid @RequestBody EditRequest request) {
+        rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
         return MessageView.of(messages.edit(conversationId, messageId, user.id(), request.body()));
     }
 

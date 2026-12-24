@@ -223,12 +223,16 @@ class ConversationRepository {
                 .param("c", conversationId).query(Long.class).single();
     }
 
-    /** GREATEST: two tabs reporting out of order can never move the read position backwards (ARCHITECTURE §7). */
-    void advanceReadPosition(UUID conversationId, UUID userId, long seq) {
-        jdbc.sql("""
-                UPDATE conversation_member SET last_read_seq = GREATEST(last_read_seq, :seq)
-                WHERE conversation_id = :c AND user_id = :u
+    /**
+     * Moves the read position forward, never back: two tabs reporting out of order are harmless
+     * (ARCHITECTURE §7). The second of two concurrent updates waits for the first and then compares
+     * with its result. Returns false if the position was already there or further, or not a member.
+     */
+    boolean advanceReadPosition(UUID conversationId, UUID userId, long seq) {
+        return jdbc.sql("""
+                UPDATE conversation_member SET last_read_seq = :seq
+                WHERE conversation_id = :c AND user_id = :u AND last_read_seq < :seq
                 """)
-                .param("seq", seq).param("c", conversationId).param("u", userId).update();
+                .param("seq", seq).param("c", conversationId).param("u", userId).update() == 1;
     }
 }

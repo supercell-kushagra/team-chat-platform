@@ -219,8 +219,12 @@ History pages use **keyset pagination**: `WHERE seq < :before ORDER BY seq DESC 
 | `message` | the message, as REST returns it, with `seq` and `changeSeq` | A message was sent, edited or deleted |
 | `workspace.removed` | `{workspaceId}` | You were removed; leave the workspace |
 | `resync` | none | This instance's Redis subscription was interrupted; catch up |
+| `ping` | none | Answer with `heartbeat` (§8) |
+| `presence` | `{userId, online}` | A member came online or went offline |
+| `typing` | `{conversationId, userId}` | Hide after 5 s |
+| `read.updated` | `{conversationId, lastReadSeq}` | You read up to here, perhaps in another tab |
 
-The client sends nothing yet; heartbeats and "typing" arrive with presence (step 5). Close codes: 1012 on shutdown (reconnect), 4401 when the sign-in session has ended (don't reconnect). Each instance re-checks its connections' sessions every minute, which covers both sign-out and expiry.
+The client sends only `heartbeat` (the answer to `ping`) and `typing` with `{conversationId}`; anything else is ignored. Close codes: 1012 on shutdown (reconnect), 4408 when pings go unanswered (reconnect), 4401 when the sign-in session has ended (don't reconnect). Each instance re-checks its connections' sessions every minute, which covers both sign-out and expiry.
 
 Live events are sent after commit on virtual threads, not on the request thread, so the sender's response never waits for other people's sockets.
 
@@ -239,7 +243,7 @@ Each connection is wrapped in Spring's `ConcurrentWebSocketSessionDecorator` wit
 ## 7. Read positions and unread counts
 
 - `last_read_seq` per member and conversation. Marking read is `UPDATE … SET last_read_seq = GREATEST(last_read_seq, :seq)`. Two tabs sending read marks out of order can never move it backwards.
-- Unread count = messages after `last_read_seq`, not deleted, not sent by you. It's computed when the sidebar loads (indexed, capped at "99+"). Live events then adjust counts on the client.
+- Unread count = messages after `last_read_seq`, not deleted, not sent by you. It's computed when the sidebar loads (indexed, capped at "99+"), in the same `REPEATABLE READ` snapshot as `last_message_seq`. The client then adds live messages numbered above that, so none is counted twice, and reloads the sidebar if a number stays missing. The conversation module asks for the counts through its own `UnreadCounts` interface, which messaging implements, so the dependency still runs one way.
 - Marking read publishes a `read.updated` event to the same user's other tabs (PRD 3.7).
 
 ---
@@ -248,16 +252,17 @@ Each connection is wrapped in Spring's `ConcurrentWebSocketSessionDecorator` wit
 
 ### Online status
 
-- Each tab sends a heartbeat every 20 seconds. The instance runs `ZADD presence:{workspaceId} <now> <userId>`.
+- The server pings each tab every 20 seconds and the tab answers with a heartbeat (D22: browsers slow timers in hidden tabs to about one a minute, but not answers to messages). The instance then records `presence:{workspaceId}` → user, now, in a sorted set. A tab that answers nothing for 60 seconds is closed (4408); a client that hears no ping for 50 seconds reconnects.
 - **Online** = heartbeat in the last 60 seconds. Multiple tabs, on either instance, simply keep the same entry fresh.
-- **Who announces "came online"?** `ZADD` reports whether the user was newly added. Only the instance whose `ZADD` added them publishes the event. Several tabs at once still produce one announcement.
-- **Who announces "went offline"?** Each instance sweeps every 15 seconds: find entries older than 60 seconds, `ZREM` each. `ZREM` returns 1 only to the instance that actually removed it, and only that instance publishes "offline". This is atomic in Redis, so the two instances never both announce it.
+- **Who announces "came online"?** Recording a heartbeat is a small Lua script that also reports whether the user was offline until then. Redis runs scripts one at a time, so several tabs at once still produce one announcement.
+- **Who announces "went offline"?** Each instance sweeps every 15 seconds with a script that removes the entries older than 60 seconds and returns them. Only the instance whose script removed an entry publishes "offline". Finding and removing in one step also means a heartbeat can't slip in between and be removed (D23).
+- `GET /api/workspaces/{id}/presence` lists who is online, checked against current membership.
 - So "offline" shows 60–75 seconds after the last tab closes, which is within the PRD's range (question 6).
 
 ### Typing
 
 - The client sends "typing" at most once every 3 seconds while keys are pressed. The instance publishes it to the conversation's members. Clients hide it after 5 seconds without another one. It is never stored.
-- Recipients come from a short-lived in-memory cache of conversation members (a few seconds), because typing is frequent and losing one is harmless. Messages never use this cache (§6).
+- Recipients are read from membership each time, and only if the typer may write there. The planned in-memory cache was dropped (D24): with typing limited to one per second per connection the read is cheap, and a cache would show typing to a removed member for a few seconds.
 
 Redis runs without persistence. A Redis restart loses only presence (rebuilt by the next heartbeats) and rate-limit counters (they start fresh).
 
@@ -397,14 +402,17 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D11 | WebSocket handshake accepted only from our own origin | Approved |
 | D12 | `simple` text-search configuration for mixed Hindi–English messages | Approved |
 | D13 | Object-store server chosen in the attachments slice (ARM, presigned GET, ~128 MB) | *Deferred* |
-| D14 | Frame formats: decided in step 3 (§6). No state library: React state plus a small sync class per conversation | Proposed (step 3) |
+| D14 | Frame formats: decided in step 3 (§6). No state library: React state plus a small sync class per conversation | Approved (step 3) |
 | D15 | Plain SQL (`JdbcClient`) in workspace, conversation and messaging; JPA stays in identity | Approved (step 2) |
 | D16 | Workspace changes reach the conversation module as synchronous in-transaction events | Approved (step 2) |
 | D17 | Lock order for every write: conversation row first, then membership rows | Approved (step 2) |
-| D18 | Server sends `ready` after registering a connection; clients catch up only after it | Proposed (step 3) |
-| D19 | Clients wait 1 s for a missing change number before fetching; display and cursor are tracked separately | Proposed (step 3) |
-| D20 | Redis may be down at any time, start-up included: the subscription is retried in the background, publishes fail at once instead of queueing, reconnects are tried at least every 2 s | Proposed (step 4) |
-| D21 | Load balancer and deploys use readiness, which excludes Redis | Proposed (step 4) |
+| D18 | Server sends `ready` after registering a connection; clients catch up only after it | Approved (step 3) |
+| D19 | Clients wait 1 s for a missing change number before fetching; display and cursor are tracked separately | Approved (step 3) |
+| D20 | Redis may be down at any time, start-up included: the subscription is retried in the background, publishes fail at once instead of queueing, reconnects are tried at least every 2 s | Approved (step 4) |
+| D21 | Load balancer and deploys use readiness, which excludes Redis | Approved (step 4) |
+| D22 | The server pings and clients answer, instead of a client timer; silent connections are closed on both sides | Approved (step 5; changes §8) |
+| D23 | Presence changes made by Lua scripts, not separate `ZADD`/`ZREM` calls (refines D7) | Approved (step 5) |
+| D24 | No membership cache for typing | Approved (step 5; changes §8) |
 
 ---
 

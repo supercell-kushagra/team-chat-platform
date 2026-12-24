@@ -29,7 +29,8 @@ class ArchitectureTest {
             .that().resideInAPackage(ROOT + ".common..")
             .should().dependOnClassesThat().resideOutsideOfPackages(
                     ROOT + ".common..", "java..", "javax..", "jakarta..",
-                    "org.springframework..", "org.slf4j..", "tools.jackson..", "com.fasterxml.jackson..");
+                    "org.springframework..", "org.slf4j..", "tools.jackson..", "com.fasterxml.jackson..",
+                    "io.micrometer..", "io.lettuce..");
 
     @ArchTest
     static final ArchRule otherModulesOnlyUseTheIdentityApi = onlyApiOf("identity");

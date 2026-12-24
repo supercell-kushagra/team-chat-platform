@@ -4,6 +4,10 @@ import type { Message } from '../api/chat'
 export type Frame =
   | { type: 'ready' }
   | { type: 'resync' }
+  | { type: 'ping' }
+  | { type: 'read.updated'; data: { conversationId: string; lastReadSeq: number } }
+  | { type: 'presence'; data: { userId: string; online: boolean } }
+  | { type: 'typing'; data: { conversationId: string; userId: string } }
   | { type: 'message'; data: Message }
   | { type: 'workspace.removed'; data: { workspaceId: string } }
 
@@ -34,6 +38,12 @@ export function backoffDelay(attempt: number, random: () => number = Math.random
  */
 export const RESYNC_SPREAD_MS = 2000
 
+/** The server pings every 20 s. This long without one means the connection is dead, whatever the browser says. */
+export const PING_TIMEOUT_MS = 50_000
+
+/** "Typing" is sent at most this often while keys are pressed (ARCHITECTURE §8). */
+export const TYPING_EVERY_MS = 3000
+
 type Options = {
   /** Called after a connection closed without ever becoming ready: 'stop' ends reconnecting (signed out, removed). */
   checkAccess: () => Promise<'retry' | 'stop'>
@@ -51,6 +61,8 @@ export class LiveSocket {
   private attempt = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private resyncTimer: ReturnType<typeof setTimeout> | null = null
+  private watchdog: ReturnType<typeof setTimeout> | null = null
+  private lastTyping = { conversationId: '', at: 0 }
   private stopped = false
   private readonly listeners = new Set<(event: LiveEvent) => void>()
   private readonly workspaceId: string
@@ -88,7 +100,12 @@ export class LiveSocket {
         becameReady = true
         this.attempt = 0
         this.setStatus('live')
+        this.watch(socket)
         this.emit({ kind: 'ready' })
+      } else if (frame.type === 'ping') {
+        // Our heartbeat (ARCHITECTURE §8). An answer, not a timer: hidden tabs' timers are slowed down.
+        this.watch(socket)
+        socket.send(JSON.stringify({ type: 'heartbeat' }))
       } else if (frame.type === 'resync') {
         // The server may have missed events for us: same cure as after a reconnect.
         this.resyncTimer ??= setTimeout(() => {
@@ -103,6 +120,7 @@ export class LiveSocket {
     socket.onclose = (event) => {
       if (this.socket !== socket || this.stopped) return
       this.socket = null
+      this.clearWatchdog()
       this.setStatus('offline')
       if (event.code === SESSION_ENDED) {
         this.stop('signed-out')
@@ -121,6 +139,35 @@ export class LiveSocket {
     }
   }
 
+  /** Tells the others in the conversation that the user is typing. Call it on every key press. */
+  typing(conversationId: string) {
+    const now = Date.now()
+    if (this.status !== 'live' || !this.socket) return
+    if (this.lastTyping.conversationId === conversationId && now - this.lastTyping.at < TYPING_EVERY_MS) return
+    this.lastTyping = { conversationId, at: now }
+    this.socket.send(JSON.stringify({ type: 'typing', conversationId }))
+  }
+
+  /**
+   * After a laptop sleeps or changes network, a connection can be dead without the browser noticing.
+   * Its close event may take minutes, so don't wait for it: let go of it and connect again.
+   */
+  private watch(socket: WebSocket) {
+    this.clearWatchdog()
+    this.watchdog = setTimeout(() => {
+      if (this.socket !== socket) return
+      this.socket = null
+      socket.close()
+      this.setStatus('offline')
+      this.scheduleReconnect()
+    }, PING_TIMEOUT_MS)
+  }
+
+  private clearWatchdog() {
+    if (this.watchdog) clearTimeout(this.watchdog)
+    this.watchdog = null
+  }
+
   /** Try now instead of waiting out the backoff (e.g. the browser says it's back online). */
   reconnectNow() {
     if (this.stopped || this.socket) return
@@ -136,6 +183,7 @@ export class LiveSocket {
     if (this.timer) clearTimeout(this.timer)
     if (this.resyncTimer) clearTimeout(this.resyncTimer)
     this.resyncTimer = null
+    this.clearWatchdog()
     const socket = this.socket
     this.socket = null
     socket?.close(1000)

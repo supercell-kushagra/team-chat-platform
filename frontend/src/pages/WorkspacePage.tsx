@@ -4,7 +4,8 @@ import { ApiError } from '../api/client'
 import { chat, conversationLabel, type Conversation, type Member, type Workspace } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import { ConversationView } from '../chat/ConversationView'
-import { ChannelsPanel, InvitesPanel, MembersPanel } from '../chat/WorkspacePanels'
+import { UnreadTracker } from '../chat/unreadTracker'
+import { ChannelsPanel, InvitesPanel, MembersPanel, OnlineDot } from '../chat/WorkspacePanels'
 import { LiveSocket, type LiveStatus } from '../realtime/liveSocket'
 
 export function WorkspacePage() {
@@ -17,7 +18,14 @@ export function WorkspacePage() {
   const [missing, setMissing] = useState(false)
   const [removed, setRemoved] = useState(false)
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('connecting')
+  const [unread, setUnread] = useState<Map<string, number>>(new Map())
+  const [online, setOnline] = useState<ReadonlySet<string>>(new Set())
   const sidebarIds = useRef(new Set<string>())
+  const memberIds = useRef(new Set<string>())
+  /** Presence changes heard since the online list was last requested. */
+  const presenceSince = useRef(new Map<string, boolean>())
+  const userId = user?.id ?? ''
+  const tracker = useMemo(() => new UnreadTracker(userId, setUnread), [userId])
 
   const refresh = useCallback(
     () =>
@@ -25,17 +33,40 @@ export function WorkspacePage() {
         .then(([w, s, m]) => {
           setWorkspace(w)
           setSidebar(s)
+          tracker.load(s)
           setMembers(m)
         })
         .catch((err: unknown) => {
           if (err instanceof ApiError && err.status === 404) setMissing(true)
         }),
-    [workspaceId],
+    [workspaceId, tracker],
   )
+
+  const loadPresence = useCallback(() => {
+    const since = new Map<string, boolean>()
+    presenceSince.current = since
+    // Changes that arrive while the list is on its way are newer than the list.
+    chat.presence(workspaceId).then(({ online: ids }) => {
+      const now = new Set(ids)
+      since.forEach((isOnline, id) => (isOnline ? now.add(id) : now.delete(id)))
+      setOnline(now)
+    }, () => {})
+  }, [workspaceId])
 
   useEffect(() => {
     refresh()
   }, [refresh])
+
+  useEffect(() => {
+    tracker.start(() => void refresh())
+    return () => tracker.stop()
+  }, [tracker, refresh])
+
+  useEffect(() => {
+    memberIds.current = new Set(members.map((m) => m.userId))
+  }, [members])
+
+  const onRead = useCallback((id: string, seq: number) => tracker.read(id, seq), [tracker])
 
   useEffect(() => {
     sidebarIds.current = new Set(sidebar.map((c) => c.id))
@@ -63,12 +94,26 @@ export function WorkspacePage() {
       if (event.kind === 'ready') {
         // Back after a disconnect: the sidebar may have missed new DMs or channels.
         void refresh()
+        loadPresence()
       } else if (event.frame.type === 'workspace.removed') {
         socket.close()
         setRemoved(true)
-      } else if (event.frame.type === 'message' && !sidebarIds.current.has(event.frame.data.conversationId)) {
+      } else if (event.frame.type === 'message') {
+        tracker.message(event.frame.data)
         // A conversation we don't show yet, e.g. someone's first DM to us.
-        void refresh()
+        if (!sidebarIds.current.has(event.frame.data.conversationId)) void refresh()
+      } else if (event.frame.type === 'read.updated') {
+        tracker.read(event.frame.data.conversationId, event.frame.data.lastReadSeq)
+      } else if (event.frame.type === 'presence') {
+        const { userId: id, online: isOnline } = event.frame.data
+        presenceSince.current.set(id, isOnline)
+        setOnline((now) => {
+          const next = new Set(now)
+          if (isOnline) next.add(id)
+          else next.delete(id)
+          return next
+        })
+        if (!memberIds.current.has(id)) void refresh() // someone who just joined
       }
     })
     const online = () => socket.reconnectNow()
@@ -79,7 +124,7 @@ export function WorkspacePage() {
       unsubscribe()
       socket.close()
     }
-  }, [live, refresh])
+  }, [live, refresh, loadPresence, tracker])
 
   if (removed) {
     return <p className="mt-16 text-center text-slate-600">You're no longer a member of this workspace. <Link className="text-blue-700" to="/">Back</Link></p>
@@ -112,6 +157,26 @@ export function WorkspacePage() {
     </Link>
   )
 
+  const conversationLink = (c: Conversation) => {
+    const active = c.id === conversationId
+    const count = active ? 0 : (unread.get(c.id) ?? 0)
+    return (
+      <Link
+        key={c.id}
+        to={`/w/${workspaceId}/c/${c.id}`}
+        className={`flex items-center rounded px-2 py-1 text-sm ${active ? 'bg-slate-700 text-white' : 'text-slate-200 hover:bg-slate-800'} ${count > 0 ? 'font-semibold text-white' : ''}`}
+      >
+        {c.otherUser && <OnlineDot online={online.has(c.otherUser.id)} />}
+        <span className="min-w-0 flex-1 truncate">{conversationLabel(c)}</span>
+        {count > 0 && (
+          <span className="ml-2 rounded-full bg-blue-600 px-2 text-xs" aria-label={`${count > 99 ? 'over 99' : count} unread`}>
+            {count > 99 ? '99+' : count}
+          </span>
+        )}
+      </Link>
+    )
+  }
+
   return (
     <div className="-mx-4 flex h-[calc(100vh-57px)]">
       <nav className="w-60 shrink-0 overflow-y-auto bg-slate-900 p-3">
@@ -120,10 +185,10 @@ export function WorkspacePage() {
           {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
         </p>
         <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
-        {channels.map((c) => link(`/w/${workspaceId}/c/${c.id}`, conversationLabel(c), c.id === conversationId))}
+        {channels.map(conversationLink)}
         {link(`/w/${workspaceId}/p/channels`, '+ Browse channels', panel === 'channels')}
         <p className="mb-1 mt-4 text-xs uppercase tracking-wide text-slate-400">Direct messages</p>
-        {dms.map((c) => link(`/w/${workspaceId}/c/${c.id}`, conversationLabel(c), c.id === conversationId))}
+        {dms.map(conversationLink)}
         {link(`/w/${workspaceId}/p/members`, 'Members', panel === 'members')}
         {isOwner && link(`/w/${workspaceId}/p/invites`, 'Invite people', panel === 'invites')}
       </nav>
@@ -136,6 +201,7 @@ export function WorkspacePage() {
             members={members}
             isOwner={isOwner}
             onChanged={() => void refresh()}
+            onRead={onRead}
           />
         ) : panel === 'channels' ? (
           <ChannelsPanel workspaceId={workspaceId} isOwner={isOwner} onChanged={refresh} />
@@ -143,7 +209,8 @@ export function WorkspacePage() {
           <MembersPanel
             workspaceId={workspaceId}
             members={members}
-            currentUserId={user?.id ?? ''}
+            online={online}
+            currentUserId={userId}
             isOwner={isOwner}
             onOpenDm={(id) => void openDm(id)}
             onChanged={refresh}

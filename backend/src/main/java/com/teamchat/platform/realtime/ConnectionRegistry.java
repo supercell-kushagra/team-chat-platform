@@ -35,6 +35,8 @@ class ConnectionRegistry implements SmartLifecycle {
 
     private static final TextMessage RESYNC = new TextMessage("{\"type\":\"" + FrameTypes.RESYNC + "\"}");
 
+    private static final TextMessage PING = new TextMessage("{\"type\":\"" + FrameTypes.PING + "\"}");
+
     private final Map<UUID, Set<Connection>> byUser = new ConcurrentHashMap<>();
     private final Map<String, Connection> byId = new ConcurrentHashMap<>();
     private volatile boolean running;
@@ -71,6 +73,15 @@ class ConnectionRegistry implements SmartLifecycle {
                 }
             }
         }
+    }
+
+    /** Null once the connection is closed. */
+    Connection find(String connectionId) {
+        return byId.get(connectionId);
+    }
+
+    void ping(Connection connection) {
+        send(connection, PING);
     }
 
     /** Tells every connection here that events may have been missed (FrameTypes.RESYNC). */

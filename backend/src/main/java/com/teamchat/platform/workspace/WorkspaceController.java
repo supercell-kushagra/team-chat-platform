@@ -4,6 +4,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import com.teamchat.platform.common.ratelimit.RateLimit;
+import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 import com.teamchat.platform.workspace.WorkspaceRepository.MyWorkspaceRow;
 import com.teamchat.platform.workspace.WorkspaceService.MemberView;
@@ -45,8 +47,10 @@ class WorkspaceController {
 
     private final WorkspaceService workspaces;
     private final InviteService invites;
+    private final RateLimiter rateLimiter;
 
-    WorkspaceController(WorkspaceService workspaces, InviteService invites) {
+    WorkspaceController(WorkspaceService workspaces, InviteService invites, RateLimiter rateLimiter) {
+        this.rateLimiter = rateLimiter;
         this.workspaces = workspaces;
         this.invites = invites;
     }
@@ -55,6 +59,7 @@ class WorkspaceController {
     @ResponseStatus(HttpStatus.CREATED)
     WorkspaceResponse create(@AuthenticationPrincipal AuthenticatedUser user,
                              @Valid @RequestBody CreateWorkspaceRequest request) {
+        rateLimiter.check(RateLimit.CREATE_WORKSPACE, user.id().toString());
         return WorkspaceResponse.of(workspaces.create(user.id(), request.name()));
     }
 
@@ -83,6 +88,7 @@ class WorkspaceController {
     @PostMapping("/{workspaceId}/invites")
     @ResponseStatus(HttpStatus.CREATED)
     InviteCreatedResponse createInvite(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID workspaceId) {
+        rateLimiter.check(RateLimit.CREATE_INVITE, user.id().toString());
         var invite = invites.create(workspaceId, user.id());
         return new InviteCreatedResponse(invite.id(), invite.token(), invite.expiresAt());
     }

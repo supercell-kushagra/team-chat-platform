@@ -1,10 +1,17 @@
 package com.teamchat.platform.realtime;
 
 import java.io.IOException;
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import com.teamchat.platform.realtime.api.FrameTypes;
+import com.teamchat.platform.realtime.api.LiveEvents;
+import com.teamchat.platform.realtime.api.TypingAudience;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -12,24 +19,51 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 /**
- * The {@code /ws} endpoint. Push only, in this step: the server sends frames; anything the client
- * sends is ignored. Heartbeats and "typing" arrive in build step 5 (ARCHITECTURE §8).
+ * The {@code /ws} endpoint. The server pushes; the client only sends two small frames (ARCHITECTURE
+ * §8): {@code {"type":"heartbeat"}}, the answer to a ping, and
+ * {@code {"type":"typing","conversationId":"..."}}. Neither changes anything that is stored. Anything
+ * else is ignored.
  */
 @Component
 class LiveSocketHandler extends TextWebSocketHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(LiveSocketHandler.class);
 
     /** A send blocked longer than this, or more than this much waiting, closes the connection (ARCHITECTURE §6, slow clients). */
     static final int SEND_TIME_LIMIT_MS = 10_000;
     static final int BUFFER_LIMIT_BYTES = 512 * 1024;
 
-    /** Frames from the client will be tiny (heartbeat, "typing"); a bigger one closes the connection. */
+    /** Frames from the client are tiny (heartbeat, "typing"); a bigger one closes the connection. */
     static final int MAX_INCOMING_FRAME_BYTES = 4 * 1024;
 
-    private final ConnectionRegistry registry;
+    /**
+     * Our client says "typing" at most every 3 seconds. One that says it more often than this is
+     * ignored: each costs a database read and an event to every member.
+     */
+    static final int MIN_TYPING_INTERVAL_MS = 1000;
 
-    LiveSocketHandler(ConnectionRegistry registry) {
+    private static final TextMessage READY = new TextMessage("{\"type\":\"" + FrameTypes.READY + "\"}");
+
+    private final ConnectionRegistry registry;
+    private final Presence presence;
+    private final TypingAudience typingAudience;
+    private final LiveEvents live;
+    private final JsonMapper json;
+    private final Clock clock;
+
+    LiveSocketHandler(ConnectionRegistry registry, Presence presence, TypingAudience typingAudience,
+                      LiveEvents live, JsonMapper json, Clock clock) {
         this.registry = registry;
+        this.presence = presence;
+        this.typingAudience = typingAudience;
+        this.live = live;
+        this.json = json;
+        this.clock = clock;
     }
 
     @Override
@@ -41,17 +75,65 @@ class LiveSocketHandler extends TextWebSocketHandler {
                 new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_LIMIT_BYTES),
                 (UUID) attributes.get(HandshakeChecks.USER_ID),
                 (UUID) attributes.get(HandshakeChecks.WORKSPACE_ID),
-                (String) attributes.get(HandshakeChecks.HTTP_SESSION_ID));
+                (String) attributes.get(HandshakeChecks.HTTP_SESSION_ID),
+                clock.millis());
         registry.add(connection);
         // Registered first, then "ready": see FrameTypes.READY for why the order matters.
         connection.session().sendMessage(READY);
+        beat(connection); // online at once, not at the first ping
     }
-
-    private static final TextMessage READY = new TextMessage("{\"type\":\"" + FrameTypes.READY + "\"}");
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
-        // Nothing to do yet (step 5 adds heartbeat and typing).
+        Connection connection = registry.find(session.getId());
+        if (connection == null) {
+            return;
+        }
+        JsonNode frame;
+        try {
+            frame = json.readTree(message.getPayload());
+        } catch (JacksonException notJson) {
+            return;
+        }
+        switch (frame.path("type").asString("")) {
+            case "heartbeat" -> {
+                connection.lastHeartbeat().set(clock.millis());
+                beat(connection);
+            }
+            case FrameTypes.TYPING -> typing(connection, frame.path("conversationId").asString(""));
+            default -> { }
+        }
+    }
+
+    /** Redis is called on another thread, so this connection's next frame doesn't wait for it. */
+    private void beat(Connection connection) {
+        Thread.startVirtualThread(() -> presence.beat(connection.workspaceId(), connection.userId()));
+    }
+
+    /** Never stored, and nothing depends on it arriving. */
+    private void typing(Connection connection, String rawConversationId) {
+        UUID conversationId;
+        try {
+            conversationId = UUID.fromString(rawConversationId);
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        // One connection's frames are handled one at a time, so this read and write can't race.
+        long now = clock.millis();
+        if (now - connection.lastTyping().get() < MIN_TYPING_INTERVAL_MS) {
+            return;
+        }
+        connection.lastTyping().set(now);
+        try {
+            List<UUID> audience = typingAudience.audienceOf(connection.workspaceId(), conversationId, connection.userId());
+            if (!audience.isEmpty()) {
+                live.publishAfterCommit(connection.workspaceId(), audience, FrameTypes.TYPING,
+                        Map.of("conversationId", conversationId, "userId", connection.userId()));
+            }
+        } catch (RuntimeException e) {
+            // Otherwise Spring would close the connection over a lost "is typing".
+            log.debug("Typing not announced: {}", e.toString());
+        }
     }
 
     @Override

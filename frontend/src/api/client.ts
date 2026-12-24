@@ -16,11 +16,14 @@ export type ProblemDetail = {
 export class ApiError extends Error {
   readonly status: number
   readonly problem: ProblemDetail | null
+  /** Seconds to wait, on a 429. */
+  readonly retryAfter: number | null
 
-  constructor(status: number, message: string, problem: ProblemDetail | null) {
+  constructor(status: number, message: string, problem: ProblemDetail | null, retryAfter: number | null = null) {
     super(message)
     this.status = status
     this.problem = problem
+    this.retryAfter = retryAfter
   }
 }
 
@@ -61,7 +64,13 @@ export async function api<T>(path: string, { method = 'GET', body }: RequestOpti
 
   if (!response.ok) {
     const problem = (await response.json().catch(() => null)) as ProblemDetail | null
-    throw new ApiError(response.status, problem?.detail ?? response.statusText, problem)
+    const retryAfter = response.headers.get('Retry-After')
+    throw new ApiError(
+      response.status,
+      problem?.detail ?? response.statusText,
+      problem,
+      retryAfter === null ? null : Number(retryAfter),
+    )
   }
   if (response.status === 204) {
     return undefined as T

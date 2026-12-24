@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.teamchat.platform.common.web.BadRequestException;
 import com.teamchat.platform.common.web.ConflictException;
@@ -16,12 +17,16 @@ import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.conversation.ConversationRepository.ConversationRow;
 import com.teamchat.platform.conversation.api.ConversationKind;
+import com.teamchat.platform.conversation.api.UnreadCounts;
 import com.teamchat.platform.identity.api.UserDirectory;
 import com.teamchat.platform.identity.api.UserSummary;
+import com.teamchat.platform.realtime.api.FrameTypes;
+import com.teamchat.platform.realtime.api.LiveEvents;
 import com.teamchat.platform.workspace.api.WorkspaceMembership;
 import com.teamchat.platform.workspace.api.WorkspaceRole;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,16 +47,21 @@ class ConversationService {
     /** A conversation as the requesting user sees it. */
     record ConversationView(UUID id, UUID workspaceId, ConversationKind kind, String name,
                             boolean privateChannel, boolean defaultChannel, boolean archived, boolean joined,
-                            long lastMessageSeq, Long lastReadSeq, UserSummary otherUser, Long memberCount) {
+                            long lastMessageSeq, Long lastReadSeq, UserSummary otherUser, Long memberCount,
+                            Integer unreadCount) {
     }
 
     private final ConversationRepository conversations;
     private final WorkspaceMembership workspaces;
     private final UserDirectory users;
+    private final UnreadCounts unreadCounts;
+    private final LiveEvents live;
     private final Clock clock;
 
     ConversationService(ConversationRepository conversations, WorkspaceMembership workspaces,
-                        UserDirectory users, Clock clock) {
+                        UserDirectory users, UnreadCounts unreadCounts, LiveEvents live, Clock clock) {
+        this.unreadCounts = unreadCounts;
+        this.live = live;
         this.conversations = conversations;
         this.workspaces = workspaces;
         this.users = users;
@@ -94,8 +104,14 @@ class ConversationService {
         return name;
     }
 
-    /** The sidebar: every channel and DM of the workspace the user is in. */
-    @Transactional(readOnly = true)
+    /**
+     * The sidebar: every channel and DM of the workspace the user is in, with unread counts.
+     *
+     * <p>REPEATABLE READ: {@code lastMessageSeq} and the counts come from one snapshot. The client adds
+     * live messages numbered above {@code lastMessageSeq} to the count. Under READ COMMITTED a message
+     * committed between the two queries would already be in the count and then be added again.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     List<ConversationView> sidebar(UUID workspaceId, UUID userId) {
         requireWorkspaceMember(workspaceId, userId);
         var rows = conversations.findMemberships(workspaceId, userId);
@@ -104,12 +120,15 @@ class ConversationService {
                 .filter(c -> c.kind() == ConversationKind.DM)
                 .map(c -> c.otherDmUser(userId))
                 .toList());
+        Map<UUID, Integer> unread = unreadCounts.countUnread(userId, rows.stream()
+                .collect(Collectors.toMap(r -> r.conversation().id(), r -> r.lastReadSeq())));
         List<ConversationView> result = new ArrayList<>();
         for (var row : rows) {
             ConversationRow c = row.conversation();
             UserSummary other = c.kind() == ConversationKind.DM ? names.get(c.otherDmUser(userId)) : null;
             result.add(new ConversationView(c.id(), c.workspaceId(), c.kind(), c.name(), c.isPrivate(),
-                    c.isDefault(), c.archivedAt() != null, true, c.lastMessageSeq(), row.lastReadSeq(), other, null));
+                    c.isDefault(), c.archivedAt() != null, true, c.lastMessageSeq(), row.lastReadSeq(), other, null,
+                    unread.getOrDefault(c.id(), 0)));
         }
         return result;
     }
@@ -123,7 +142,7 @@ class ConversationService {
                     ConversationRow c = r.conversation();
                     return new ConversationView(c.id(), c.workspaceId(), c.kind(), c.name(), c.isPrivate(),
                             c.isDefault(), c.archivedAt() != null, r.joined(), c.lastMessageSeq(), null, null,
-                            r.memberCount());
+                            r.memberCount(), null);
                 })
                 .toList();
     }
@@ -237,6 +256,23 @@ class ConversationService {
         return a.toString().compareTo(b.toString()) <= 0 ? a : b;
     }
 
+    /**
+     * Marks the conversation read up to message {@code seq} and tells the user's other tabs (PRD 3.7).
+     * Returns the resulting position, which is further on if another tab got there first. A number
+     * beyond the last message is cut to it, or messages not sent yet would count as read.
+     */
+    @Transactional
+    long markRead(UUID conversationId, UUID userId, long seq) {
+        ConversationRow c = conversations.find(conversationId).orElseThrow(ConversationAccessService::notFound);
+        boolean moved = conversations.advanceReadPosition(c.id(), userId, Math.min(seq, c.lastMessageSeq()));
+        long position = conversations.findLastReadSeq(c.id(), userId).orElseThrow(() -> refusal(c, userId));
+        if (moved) {
+            live.publishAfterCommit(c.workspaceId(), List.of(userId), FrameTypes.READ_UPDATED,
+                    Map.of("conversationId", c.id(), "lastReadSeq", position));
+        }
+        return position;
+    }
+
     private ConversationRow requireVisible(UUID conversationId, UUID userId) {
         ConversationRow c = conversations.find(conversationId).orElseThrow(ConversationAccessService::notFound);
         if (conversations.isMember(c.id(), userId)) {
@@ -267,7 +303,7 @@ class ConversationService {
             other = users.findByIds(List.of(otherId)).get(otherId);
         }
         return new ConversationView(c.id(), c.workspaceId(), c.kind(), c.name(), c.isPrivate(), c.isDefault(),
-                c.archivedAt() != null, lastRead.isPresent(), c.lastMessageSeq(), lastRead.orElse(null), other, null);
+                c.archivedAt() != null, lastRead.isPresent(), c.lastMessageSeq(), lastRead.orElse(null), other, null, null);
     }
 
     static NotFoundException workspaceNotFound() {

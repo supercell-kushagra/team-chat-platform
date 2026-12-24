@@ -85,13 +85,27 @@ export function ChannelsPanel({ workspaceId, isOwner, onChanged }: { workspaceId
 type MembersProps = {
   workspaceId: string
   members: Member[]
+  online: ReadonlySet<string>
   currentUserId: string
   isOwner: boolean
   onOpenDm: (userId: string) => void
   onChanged: () => Promise<void>
 }
 
-export function MembersPanel({ workspaceId, members, currentUserId, isOwner, onOpenDm, onChanged }: MembersProps) {
+/** Not by colour alone: the state is also in the label. */
+export function OnlineDot({ online }: { online: boolean }) {
+  const label = online ? 'online' : 'offline'
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={`mr-2 inline-block h-2 w-2 rounded-full border ${online ? 'border-emerald-500 bg-emerald-500' : 'border-slate-400'}`}
+    />
+  )
+}
+
+export function MembersPanel({ workspaceId, members, online, currentUserId, isOwner, onOpenDm, onChanged }: MembersProps) {
   const [error, setError] = useState<string | null>(null)
 
   async function remove(member: Member) {
@@ -112,6 +126,7 @@ export function MembersPanel({ workspaceId, members, currentUserId, isOwner, onO
         {members.map((m) => (
           <li key={m.userId} className="flex items-center justify-between px-4 py-2">
             <span>
+              <OnlineDot online={online.has(m.userId)} />
               {m.displayName}
               {m.userId === currentUserId && <span className="ml-1 text-slate-500">(you)</span>}
               {m.role === 'OWNER' && <span className="ml-2 text-xs text-slate-500">owner</span>}

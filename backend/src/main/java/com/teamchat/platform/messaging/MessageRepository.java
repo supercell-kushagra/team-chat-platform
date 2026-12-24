@@ -6,9 +6,12 @@ import static com.teamchat.platform.common.time.Timestamps.toDb;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -93,6 +96,31 @@ class MessageRepository {
                 """)
                 .param("c", conversationId).param("after", afterChangeSeq)
                 .query((rs, n) -> row(rs)).list();
+    }
+
+    /**
+     * Unread messages per conversation (ARCHITECTURE §7), in one query. For each conversation it walks
+     * the (conversation_id, seq) index from the read position and stops after {@code cap} matches.
+     */
+    Map<UUID, Integer> countUnread(UUID userId, Map<UUID, Long> readPositions, int cap) {
+        List<UUID> ids = List.copyOf(readPositions.keySet());
+        Map<UUID, Integer> counts = new HashMap<>();
+        jdbc.sql("""
+                SELECT p.id, (SELECT count(*) FROM (
+                                SELECT 1 FROM message m
+                                WHERE m.conversation_id = p.id AND m.seq > p.read_seq
+                                  AND m.sender_id <> :u AND m.deleted_at IS NULL
+                                LIMIT :cap) unread) AS unread
+                FROM unnest(string_to_array(:ids, ',')::uuid[],
+                            string_to_array(:positions, ',')::bigint[]) AS p (id, read_seq)
+                """)
+                .param("u", userId).param("cap", cap)
+                .param("ids", ids.stream().map(UUID::toString).collect(Collectors.joining(",")))
+                .param("positions", ids.stream().map(id -> readPositions.get(id).toString()).collect(Collectors.joining(",")))
+                .query(rs -> {
+                    counts.put(rs.getObject("id", UUID.class), rs.getInt("unread"));
+                });
+        return counts;
     }
 
     void updateBody(UUID messageId, String body, long changeSeq, Instant now) {

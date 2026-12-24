@@ -19,7 +19,9 @@ import com.teamchat.platform.TestApi.TestUser;
 
 /**
  * A real WebSocket client (the JDK's), connected to the app on a real port, as a browser tab would
- * be: session cookie and {@code Origin} header. Frames are collected in a queue for assertions.
+ * be: session cookie and {@code Origin} header. Frames are collected in a queue for assertions, except
+ * {@code presence} ones, which have their own queue: they arrive whenever anyone connects. Pings are
+ * answered, as the browser client does, until {@link #stopAnsweringPings()}.
  */
 public final class LiveClient implements AutoCloseable {
 
@@ -35,11 +37,13 @@ public final class LiveClient implements AutoCloseable {
     private final WebSocket socket;
     private final BlockingQueue<Frame> frames;
     private final CompletableFuture<Integer> closeCode;
+    private final Collector collector;
 
-    private LiveClient(WebSocket socket, BlockingQueue<Frame> frames, CompletableFuture<Integer> closeCode) {
+    private LiveClient(WebSocket socket, Collector collector) {
         this.socket = socket;
-        this.frames = frames;
-        this.closeCode = closeCode;
+        this.frames = collector.frames;
+        this.closeCode = collector.closeCode;
+        this.collector = collector;
     }
 
     public static LiveClient connect(int port, TestUser user, UUID workspaceId) {
@@ -57,8 +61,7 @@ public final class LiveClient implements AutoCloseable {
     }
 
     private static LiveClient open(int port, TestUser user, String query, String origin) throws InterruptedException {
-        BlockingQueue<Frame> frames = new LinkedBlockingQueue<>();
-        CompletableFuture<Integer> closeCode = new CompletableFuture<>();
+        Collector collector = new Collector();
         WebSocket.Builder builder = HTTP.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5));
         if (origin != null) {
             builder.header("Origin", origin);
@@ -68,9 +71,9 @@ public final class LiveClient implements AutoCloseable {
         }
         try {
             WebSocket socket = builder
-                    .buildAsync(URI.create("ws://localhost:" + port + "/ws?" + query), new Collector(frames, closeCode))
+                    .buildAsync(URI.create("ws://localhost:" + port + "/ws?" + query), collector)
                     .join();
-            LiveClient client = new LiveClient(socket, frames, closeCode);
+            LiveClient client = new LiveClient(socket, collector);
             // As the browser does: the connection counts as live only once the server says "ready".
             Frame ready = client.next();
             if (!"ready".equals(ready.type())) {
@@ -99,6 +102,21 @@ public final class LiveClient implements AutoCloseable {
         return frames.poll(millis, TimeUnit.MILLISECONDS);
     }
 
+    /** The next presence change, as "id online" or "id offline". Null if none arrives in time. */
+    public String pollPresence(long millis) throws InterruptedException {
+        Frame frame = collector.presence.poll(millis, TimeUnit.MILLISECONDS);
+        return frame == null ? null : frame.read("$.data.userId") + ((Boolean) frame.read("$.data.online") ? " online" : " offline");
+    }
+
+    public void send(String json) {
+        socket.sendText(json, true).join();
+    }
+
+    /** From now on, behaves like a machine that went to sleep with its connection open. */
+    public void stopAnsweringPings() {
+        collector.answersPings = false;
+    }
+
     /** The close code the server sent, waiting up to {@code seconds}. */
     public int awaitClose(int seconds) throws Exception {
         return closeCode.get(seconds, TimeUnit.SECONDS);
@@ -122,14 +140,11 @@ public final class LiveClient implements AutoCloseable {
     }
 
     private static final class Collector implements WebSocket.Listener {
-        private final BlockingQueue<Frame> frames;
-        private final CompletableFuture<Integer> closeCode;
+        private final BlockingQueue<Frame> frames = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Frame> presence = new LinkedBlockingQueue<>();
+        private final CompletableFuture<Integer> closeCode = new CompletableFuture<>();
         private final StringBuilder partial = new StringBuilder();
-
-        Collector(BlockingQueue<Frame> frames, CompletableFuture<Integer> closeCode) {
-            this.frames = frames;
-            this.closeCode = closeCode;
-        }
+        private volatile boolean answersPings = true;
 
         @Override
         public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
@@ -138,7 +153,16 @@ public final class LiveClient implements AutoCloseable {
                 String json = partial.toString();
                 partial.setLength(0);
                 Map<String, Object> frame = JsonPath.read(json, "$");
-                frames.add(new Frame((String) frame.get("type"), json));
+                String type = (String) frame.get("type");
+                switch (type) {
+                    case "ping" -> {
+                        if (answersPings) {
+                            socket.sendText("{\"type\":\"heartbeat\"}", true);
+                        }
+                    }
+                    case "presence" -> presence.add(new Frame(type, json));
+                    default -> frames.add(new Frame(type, json));
+                }
             }
             socket.request(1);
             return null;
