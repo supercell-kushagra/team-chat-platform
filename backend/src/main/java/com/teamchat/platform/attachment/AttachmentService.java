@@ -16,6 +16,7 @@ import com.teamchat.platform.attachment.AttachmentRepository.AttachmentRow;
 import com.teamchat.platform.attachment.api.AttachmentView;
 import com.teamchat.platform.attachment.api.MessageAttachments;
 import com.teamchat.platform.common.web.BadRequestException;
+import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.conversation.api.ConversationAccess;
@@ -25,6 +26,8 @@ import org.springframework.http.ContentDisposition;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 /** Uploading files, sending them with messages, and handing out download links (PRD 3.8). */
@@ -52,14 +55,19 @@ class AttachmentService implements MessageAttachments {
     private final ConversationAccess conversations;
     private final WorkspaceMembership workspaces;
     private final FileStore store;
+    private final TransactionTemplate transaction;
+    private final DataSize limit;
     private final Clock clock;
 
     AttachmentService(AttachmentRepository attachments, ConversationAccess conversations,
-                      WorkspaceMembership workspaces, FileStore store, Clock clock) {
+                      WorkspaceMembership workspaces, FileStore store, FileStoreProperties properties,
+                      TransactionTemplate transaction, Clock clock) {
         this.attachments = attachments;
         this.conversations = conversations;
         this.workspaces = workspaces;
         this.store = store;
+        this.limit = properties.workspaceLimit();
+        this.transaction = transaction;
         this.clock = clock;
     }
 
@@ -70,6 +78,9 @@ class AttachmentService implements MessageAttachments {
      * database connection meanwhile. Instead the row is committed first, then the file is stored. If
      * the app stops in between, the row is an upload that was never sent, and the clean-up handles it.
      * The other way round would leave a file that nothing in the database knows about.
+     *
+     * <p>The row also reserves the file's space, so uploads running at the same time can't together go
+     * over the workspace's limit.
      */
     AttachmentView upload(UUID conversationId, UUID userId, MultipartFile file) {
         var conversation = conversations.requireMember(conversationId, userId);
@@ -85,9 +96,16 @@ class AttachmentService implements MessageAttachments {
         FileType type = FileType.detect(header(file)).orElseThrow(UnsupportedFileException::new);
 
         UUID id = UUID.randomUUID();
-        AttachmentRow row = new AttachmentRow(id, userId, conversationId, null, conversationId + "/" + id,
+        AttachmentRow row = new AttachmentRow(id, userId, conversation.workspaceId(), conversationId, null, conversationId + "/" + id,
                 cleanName(file.getOriginalFilename()), type.contentType, file.getSize());
-        attachments.insert(row, clock.instant());
+        transaction.executeWithoutResult(status -> {
+            attachments.lockStorage(row.workspaceId());
+            if (attachments.storedBytes(row.workspaceId()) + row.sizeBytes() > limit.toBytes()) {
+                throw new ConflictException("This workspace has used its " + limit.toMegabytes()
+                        + " MB for files. Delete messages with files to make room; it can take 15 minutes");
+            }
+            attachments.insert(row, clock.instant());
+        });
         try {
             store.put(row.objectKey(), row.contentType(), row.sizeBytes(), file);
         } catch (FileStore.UnavailableException e) {

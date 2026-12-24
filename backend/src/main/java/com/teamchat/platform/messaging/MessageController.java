@@ -10,7 +10,6 @@ import com.teamchat.platform.identity.api.AuthenticatedUser;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
@@ -32,11 +31,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/conversations/{conversationId}/messages")
 class MessageController {
 
-    /** Text must contain something other than whitespace. Length is checked in UTF-16 units, which is never less than PostgreSQL's character count. */
-    private static final String HAS_TEXT = "(?s).*\\S.*";
+    /** Length is checked in UTF-16 units, which is never less than PostgreSQL's character count. */
+    private static final int MAX_TEXT = 4000;
 
     record SendRequest(@NotNull UUID clientMessageId,
-                       @NotNull @Size(min = 1, max = 4000) @Pattern(regexp = HAS_TEXT) String body,
+                       @NotNull @Size(max = MAX_TEXT) String body,
                        @Size(max = MessageAttachments.MAX_PER_MESSAGE) List<@NotNull UUID> attachmentIds) {
 
         /** Optional: absent means none. */
@@ -45,7 +44,7 @@ class MessageController {
         }
     }
 
-    record EditRequest(@NotNull @Size(min = 1, max = 4000) @Pattern(regexp = HAS_TEXT) String body) {
+    record EditRequest(@NotNull @Size(max = MAX_TEXT) String body) {
     }
 
     /** {@code lastChangeSeq}: the change number this page is up to date with; the client's catch-up cursor. */

@@ -16,6 +16,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -296,6 +298,50 @@ class AttachmentIntegrationTest {
         cleanUp();
         assertThat(jdbc.sql("SELECT count(*) FROM attachment WHERE conversation_id = :c").param("c", general)
                 .query(Integer.class).single()).as("the failed upload is cleaned up too").isZero();
+    }
+
+    @Test
+    void aMessageNeedsTextOrAFile() throws Exception {
+        UUID file = uploaded(owner, general, png(100));
+        UUID message = TestApi.readId(api.sendWithFiles(owner, general, UUID.randomUUID(), "  ", List.of(file))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.body").value("")), "$.id");
+        String url = "/api/conversations/{c}/messages/{m}";
+        api.patch(owner, url, "{\"body\": \"a caption\"}", general, message).andExpect(jsonPath("$.body").value("a caption"));
+        api.patch(owner, url, "{\"body\": \" \"}", general, message).andExpect(status().isOk()).andExpect(jsonPath("$.body").value(""));
+
+        UUID textOnly = TestApi.readId(api.send(owner, general, UUID.randomUUID(), "hi"), "$.id");
+        api.patch(owner, url, "{\"body\": \" \"}", general, textOnly).andExpect(status().isBadRequest());
+        api.sendWithFiles(owner, general, UUID.randomUUID(), " ", List.of()).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void uploadsAtOnceCannotGoOverTheWorkspacesLimitTogether() throws Exception {
+        var properties = new ArrayList<>(ObjectStore.connection());
+        properties.add("--chat.files.workspace-limit=350B");
+        try (AppInstance small = AppInstance.start(properties.toArray(String[]::new));
+             var threads = Executors.newFixedThreadPool(8)) {
+            var uploads = new ArrayList<Future<Integer>>();
+            for (int i = 0; i < 8; i++) {
+                uploads.add(threads.submit(() -> small.api().upload(bob, general, "a.png", png(100))
+                        .andReturn().getResponse().getStatus()));
+            }
+            List<Integer> statuses = new ArrayList<>();
+            for (var upload : uploads) {
+                statuses.add(upload.get());
+            }
+            assertThat(statuses).containsOnly(201, 409);
+            assertThat(statuses).filteredOn(s -> s == 201).hasSize(3);
+
+            // Other workspaces have their own.
+            UUID other = api.createWorkspace(owner, "Other");
+            small.api().upload(owner, api.generalChannel(owner, other), "a.png", png(300)).andExpect(status().isCreated());
+
+            // Room comes back once the files are really gone, not before.
+            jdbc.sql("UPDATE attachment SET removed_at = now() WHERE workspace_id = :ws").param("ws", workspaceId).update();
+            small.api().upload(bob, general, "a.png", png(100)).andExpect(status().isConflict());
+            cleanUp();
+            small.api().upload(bob, general, "a.png", png(100)).andExpect(status().isCreated());
+        }
     }
 
     @Test

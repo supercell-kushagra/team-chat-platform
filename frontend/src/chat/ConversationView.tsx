@@ -222,7 +222,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
   function onSend(event: FormEvent) {
     event.preventDefault()
     const body = draft.trim()
-    if (!body || !uploadsReady) return
+    if (!uploadsReady || (!body && uploads.length === 0)) return
     const files = uploads.flatMap((u) => (u.stored ? [u.stored] : []))
     const item: Pending = { clientMessageId: crypto.randomUUID(), body, files, since: Date.now(), state: 'sending' }
     setPending((list) => [...list, item])
@@ -454,7 +454,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
               if (e.target.value.trim()) live.typing(conversationId)
             }}
           />
-          <button className="rounded bg-slate-900 px-4 py-2 text-white" disabled={!draft.trim() || !uploadsReady}>Send</button>
+          <button className="rounded bg-slate-900 px-4 py-2 text-white" disabled={!uploadsReady || (!draft.trim() && uploads.length === 0)}>Send</button>
         </form>
       )}
     </section>

@@ -100,7 +100,8 @@ Added while building step 2 (V3–V5): `workspace_member.joined_at`; `invite.cre
 `created_by`, `created_at`; `conversation_member.joined_at`. A unique partial index allows one
 `OWNER` row per workspace. Added in step 6 (V6, V7): `attachment.file_name` (shown, and used as the
 download's name), `position` (order within the message; at most 4), `removed_at` (waiting for the
-clean-up); `message.search_vector`.
+clean-up); `message.search_vector`. V8 adds
+`attachment.workspace_id`, and lets `message.body` be empty (not null) when the message has files.
 
 Notes:
 
@@ -290,6 +291,7 @@ Redis runs without persistence. A Redis restart loses only presence (rebuilt by 
 - **Sending attaches the files in the send transaction.** If one can't be used, nothing is stored and no number is used.
 - An upload is attached to a message when the message is sent. Uploads not attached within 1 hour, and files of deleted messages, are removed by a scheduled clean-up. It first marks them removed and commits, which stops them being sent or opened, and only then deletes files. Every step can be repeated.
 - **Object store: Garage**, self-hosted in Docker and used only through the AWS SDK's S3 client. The same code would work with AWS S3 by changing the endpoint and keys. Compared on 2026-12-24, on ARM, each with a 128 MB limit: Garage 2.6.0 idled at 7 MB and used about 10 MB while storing 60 files of 5 MB, 8 at a time. SeaweedFS 4.59 (`weed mini`) idled at 101 MB and was killed for lack of memory in the same test. MinIO's repository is archived and it publishes no images.
+- **200 MB per workspace** (PRD 3.8). The attachment row reserves the space before the file is stored, and an advisory lock per workspace makes simultaneous uploads take turns at that step, so together they can't go over. Files waiting for the clean-up still count.
 - **If the store is down,** only files stop working: uploads answer 503, and chat and readiness are unaffected.
 
 ---
@@ -422,6 +424,8 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D24 | No membership cache for typing | Approved (step 5; changes §8) |
 | D25 | Files opened through a redirect from our API, on the site's own `/files/*` path | *Proposed* (step 6) |
 | D26 | Search covers one workspace at a time; pages continue from the last result's time and ID | *Proposed* (step 6) |
+| D27 | 200 MB of files per workspace, reserved under an advisory lock | Approved (step 6) |
+| D28 | A message needs text or a file | Approved (step 6; amends PRD 3.5) |
 
 ---
 

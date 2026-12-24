@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import com.teamchat.platform.attachment.api.MessageAttachments;
+import com.teamchat.platform.common.web.BadRequestException;
 import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
@@ -81,7 +82,8 @@ class MessageService {
      * was sent with, and if one can't be used, nothing is stored and no number is used.
      */
     @Transactional
-    SendResult send(UUID conversationId, UUID senderId, UUID clientMessageId, String body, List<UUID> attachmentIds) {
+    SendResult send(UUID conversationId, UUID senderId, UUID clientMessageId, String text, List<UUID> attachmentIds) {
+        String body = textOrEmpty(text, !attachmentIds.isEmpty());
         ConversationRef conversation = conversations.lockForWriting(conversationId, senderId);
 
         Optional<MessageRow> earlier = messages.findByClientId(senderId, clientMessageId);
@@ -104,6 +106,17 @@ class MessageService {
         conversations.markReadUpTo(conversationId, senderId, numbers.seq());
         announce(conversation, view);
         return new SendResult(view, true);
+    }
+
+    /** A message needs text or a file (PRD 3.5). Only spaces is no text. */
+    private static String textOrEmpty(String text, boolean hasFiles) {
+        if (!text.isBlank()) {
+            return text;
+        }
+        if (!hasFiles) {
+            throw new BadRequestException("Write a message or attach a file");
+        }
+        return "";
     }
 
     /**
@@ -177,12 +190,13 @@ class MessageService {
 
     /** Only the sender can edit. The message keeps its place (seq); it gets a new change number. */
     @Transactional
-    MessageView edit(UUID conversationId, UUID messageId, UUID userId, String body) {
+    MessageView edit(UUID conversationId, UUID messageId, UUID userId, String text) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, userId);
         MessageRow message = ownMessage(conversationId, messageId, userId);
         if (message.deletedAt() != null) {
             throw new ConflictException("This message was deleted");
         }
+        String body = textOrEmpty(text, !view(message).attachments().isEmpty());
         if (Objects.equals(message.body(), body)) {
             return view(message);
         }

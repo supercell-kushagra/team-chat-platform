@@ -17,7 +17,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 class AttachmentRepository {
 
-    record AttachmentRow(UUID id, UUID uploaderId, UUID conversationId, UUID messageId,
+    record AttachmentRow(UUID id, UUID uploaderId, UUID workspaceId, UUID conversationId, UUID messageId,
                          String objectKey, String fileName, String contentType, long sizeBytes) {
     }
 
@@ -25,7 +25,7 @@ class AttachmentRepository {
     }
 
     private static final String COLUMNS =
-            "id, uploader_id, conversation_id, message_id, object_key, file_name, content_type, size_bytes";
+            "id, uploader_id, workspace_id, conversation_id, message_id, object_key, file_name, content_type, size_bytes";
 
     private final JdbcClient jdbc;
 
@@ -35,18 +35,35 @@ class AttachmentRepository {
 
     private static AttachmentRow row(ResultSet rs) throws SQLException {
         return new AttachmentRow(rs.getObject("id", UUID.class), rs.getObject("uploader_id", UUID.class),
-                rs.getObject("conversation_id", UUID.class), rs.getObject("message_id", UUID.class),
+                rs.getObject("workspace_id", UUID.class), rs.getObject("conversation_id", UUID.class),
+                rs.getObject("message_id", UUID.class),
                 rs.getString("object_key"), rs.getString("file_name"), rs.getString("content_type"),
                 rs.getLong("size_bytes"));
     }
 
+    /**
+     * Makes uploads to one workspace wait for each other until the transaction ends. The limit is about
+     * a sum over rows, so there is no single row to lock.
+     */
+    void lockStorage(UUID workspaceId) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('workspace-files:' || :ws, 0))")
+                .param("ws", workspaceId.toString()).query(rs -> { });
+    }
+
+    /** Files waiting for the clean-up count too: they still take up space. */
+    long storedBytes(UUID workspaceId) {
+        return jdbc.sql("SELECT coalesce(sum(size_bytes), 0) FROM attachment WHERE workspace_id = :ws")
+                .param("ws", workspaceId).query(Long.class).single();
+    }
+
     void insert(AttachmentRow a, Instant now) {
         jdbc.sql("""
-                INSERT INTO attachment (id, uploader_id, conversation_id, object_key, file_name, content_type,
+                INSERT INTO attachment (id, uploader_id, workspace_id, conversation_id, object_key, file_name, content_type,
                                         size_bytes, created_at)
-                VALUES (:id, :uploader, :c, :key, :name, :type, :size, :now)
+                VALUES (:id, :uploader, :ws, :c, :key, :name, :type, :size, :now)
                 """)
-                .param("id", a.id()).param("uploader", a.uploaderId()).param("c", a.conversationId())
+                .param("id", a.id()).param("uploader", a.uploaderId())
+                .param("ws", a.workspaceId()).param("c", a.conversationId())
                 .param("key", a.objectKey()).param("name", a.fileName()).param("type", a.contentType())
                 .param("size", a.sizeBytes()).param("now", toDb(now))
                 .update();
