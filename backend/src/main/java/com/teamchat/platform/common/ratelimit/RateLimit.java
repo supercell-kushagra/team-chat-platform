@@ -12,6 +12,13 @@ public enum RateLimit {
     MESSAGE(10, Duration.ofSeconds(10)),
     /** Sign-in attempts, per email and IP address. */
     SIGN_IN(5, Duration.ofMinutes(1)),
+    /**
+     * Sign-in attempts from one address, whatever the email: stops one machine trying a common password
+     * on many accounts. Loose enough for an office behind one address.
+     */
+    SIGN_IN_ADDRESS(30, Duration.ofMinutes(1)),
+    /** New accounts from one address. */
+    SIGN_UP(10, Duration.ofHours(1)),
     /** Creating a workspace, per user. */
     CREATE_WORKSPACE(3, Duration.ofDays(1)),
     /** Creating an invite link, per user. */

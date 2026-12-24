@@ -25,9 +25,20 @@ public final class TestApi {
     }
 
     private final MockMvc mvc;
+    private final String address;
 
     public TestApi(MockMvc mvc) {
+        this(mvc, "127.0.0.1");
+    }
+
+    private TestApi(MockMvc mvc, String address) {
         this.mvc = mvc;
+        this.address = address;
+    }
+
+    /** The same API, called from another IP address. */
+    public TestApi from(String ipAddress) {
+        return new TestApi(mvc, ipAddress);
     }
 
     public TestUser signUp(String name) throws Exception {
@@ -54,7 +65,7 @@ public final class TestApi {
     }
 
     public ResultActions post(TestUser user, String url, String json, Object... vars) throws Exception {
-        var request = MockMvcRequestBuilders.post(url, vars).with(csrf());
+        var request = MockMvcRequestBuilders.post(url, vars).with(csrf()).remoteAddress(address);
         if (json != null) {
             request.contentType(MediaType.APPLICATION_JSON).content(json);
         }

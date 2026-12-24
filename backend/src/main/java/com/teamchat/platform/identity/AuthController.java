@@ -28,10 +28,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -77,7 +73,9 @@ class AuthController {
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
-    UserResponse register(@Valid @RequestBody RegisterRequest request) {
+    UserResponse register(@Valid @RequestBody RegisterRequest request, HttpServletRequest httpRequest) {
+        rateLimiter.check(RateLimit.SIGN_UP,
+                ClientAddress.subject(ClientAddress.network(httpRequest.getRemoteAddr())));
         return response(accounts.register(request.email(), request.password(), request.displayName()));
     }
 
@@ -87,23 +85,15 @@ class AuthController {
                        HttpServletResponse httpResponse) {
         // Before the password is checked: an attempt over the limit learns nothing, not even whether
         // the password was right, and costs no BCrypt work.
-        rateLimiter.check(RateLimit.SIGN_IN, signInSubject(request.email(), httpRequest.getRemoteAddr()));
+        String network = ClientAddress.network(httpRequest.getRemoteAddr());
+        rateLimiter.check(RateLimit.SIGN_IN_ADDRESS, ClientAddress.subject(network));
+        rateLimiter.check(RateLimit.SIGN_IN,
+                ClientAddress.subject(UserAccountService.normalizeEmail(request.email()), network));
         // Throws AuthenticationException on bad credentials; mapped to 401 by IdentityExceptionHandler.
         authenticationManager.authenticate(
                 UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password()));
 
         return response(signIn(accounts.findAuthenticatedUser(request.email()), httpRequest, httpResponse));
-    }
-
-    /** Email and address together (PRD 4), hashed so that no email addresses are stored in Redis. */
-    private static String signInSubject(String email, String address) {
-        String subject = UserAccountService.normalizeEmail(email) + "|" + address;
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(subject.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e); // every Java platform has SHA-256
-        }
     }
 
     private AuthenticatedUser signIn(AuthenticatedUser user, HttpServletRequest httpRequest, HttpServletResponse httpResponse) {

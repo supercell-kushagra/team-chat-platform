@@ -123,4 +123,33 @@ class RateLimitIntegrationTest {
         }
         b.api().post(asha, "/api/workspaces/{w}/invites", null, workspace).andExpect(status().isTooManyRequests());
     }
+
+    @Test
+    void oneAddressCantTryManyEmailsNorCreateManyAccounts() throws Exception {
+        String address = "198.51.100.77";
+        long started = System.nanoTime();
+        int tried = 0;
+        while (tried < 100 && (tried % 2 == 0 ? a : b).api().from(address)
+                .post(null, "/api/auth/login", login("victim" + tried + "@example.com", "password1"))
+                .andReturn().getResponse().getStatus() == 401) {
+            tried++;
+        }
+        // Checking passwords is slow on purpose, and an attempt comes back every 2 seconds meanwhile.
+        int refilled = (int) Duration.ofNanos(System.nanoTime() - started).toSeconds() / 2 + 1;
+        assertThat(tried).isBetween(30, 30 + refilled);
+
+        for (int i = 0; i < 10; i++) {
+            (i % 2 == 0 ? a : b).api().from(address).post(null, "/api/auth/register", registration())
+                    .andExpect(status().isCreated());
+        }
+        a.api().from(address).post(null, "/api/auth/register", registration())
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        a.api().from("198.51.100.78").post(null, "/api/auth/register", registration()).andExpect(status().isCreated());
+    }
+
+    private static String registration() {
+        return """
+                {"email": "%s@example.com", "password": "correct-horse", "displayName": "New"}
+                """.formatted(UUID.randomUUID());
+    }
 }

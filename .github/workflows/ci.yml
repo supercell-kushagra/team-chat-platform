@@ -85,7 +85,13 @@ jobs:
           cache-to: type=gha,mode=max,scope=web
       - name: Start-up check with the production compose file
         run: infrastructure/startup-check.sh ${{ github.sha }}
-      - run: docker push "$BACKEND" && docker push "$WEB"
+      # The registry sometimes refuses a layer it was about to reuse ("unknown blob"). Pushing again is
+      # safe: layers already there are skipped.
+      - name: Push both images
+        run: |
+          push() { for i in 1 2 3; do docker push "$1" && return 0; sleep 10; done; return 1; }
+          push "$BACKEND"
+          push "$WEB"
 
   deploy:
     name: Deploy to production server

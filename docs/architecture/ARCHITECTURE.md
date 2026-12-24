@@ -274,6 +274,7 @@ Redis runs without persistence. A Redis restart loses only presence (rebuilt by 
 - The script returns "allowed" or "retry after N ms". The API returns `429` with a `Retry-After` header.
 - Why Redis and not in memory: with two instances, per-instance counters let a user send twice the limit by alternating instances. Drill in PRD 7 proves it.
 - Why a token bucket and not a fixed window: a fixed window ("10 per clock minute") lets 20 through around a window boundary. The bucket has no boundary.
+- **Before sign-in** there is no user to count, so limits go by IP address: 5 sign-ins per minute per email and address, 30 per minute per address, 10 new accounts per hour per address. An IPv6 address counts as its /64 network. The address comes from the edge proxy, which discards whatever `X-Forwarded-For` the client sent. Emails and addresses are hashed before they reach Redis.
 - **If Redis is down:** messages are not blocked (PRD 5.1: sending must still work). Each instance falls back to an in-memory bucket, so limits are looser but still present, and a metric counts the fallbacks. Sign-in attempts use the same fallback.
 
 ---
