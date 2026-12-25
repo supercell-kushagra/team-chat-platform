@@ -13,11 +13,14 @@ import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.conversation.api.ConversationAccess;
+import com.teamchat.platform.conversation.api.ConversationKind;
 import com.teamchat.platform.conversation.api.ConversationRef;
 import com.teamchat.platform.conversation.api.MessageNumbers;
 import com.teamchat.platform.messaging.MessageRepository.MessageRow;
 import com.teamchat.platform.realtime.api.FrameTypes;
 import com.teamchat.platform.realtime.api.LiveEvents;
+import com.teamchat.platform.workspace.api.WorkspaceMembership;
+import com.teamchat.platform.workspace.api.WorkspaceRole;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -57,14 +60,16 @@ class MessageService {
 
     private final MessageRepository messages;
     private final ConversationAccess conversations;
+    private final WorkspaceMembership workspaces;
     private final MessageAttachments attachments;
     private final LiveEvents live;
     private final Clock clock;
 
-    MessageService(MessageRepository messages, ConversationAccess conversations, MessageAttachments attachments,
-                   LiveEvents live, Clock clock) {
+    MessageService(MessageRepository messages, ConversationAccess conversations, WorkspaceMembership workspaces,
+                   MessageAttachments attachments, LiveEvents live, Clock clock) {
         this.messages = messages;
         this.conversations = conversations;
+        this.workspaces = workspaces;
         this.attachments = attachments;
         this.live = live;
         this.clock = clock;
@@ -80,6 +85,9 @@ class MessageService {
      *
      * <p>The files are attached in the same transaction: a message is never stored without the files it
      * was sent with, and if one can't be used, nothing is stored and no number is used.
+     *
+     * <p>A retry is answered before asking whether the channel is archived: the message was stored
+     * before that, everyone can read it, and telling its sender "not sent" would be wrong.
      */
     @Transactional
     SendResult send(UUID conversationId, UUID senderId, UUID clientMessageId, String text, List<UUID> attachmentIds) {
@@ -91,6 +99,7 @@ class MessageService {
             // Already announced when it was stored. If that announcement was lost, clients catch up.
             return new SendResult(view(replayOf(earlier.get(), conversationId)), false);
         }
+        conversation.requireNotArchived();
 
         MessageNumbers numbers = conversations.takeMessageNumbers(conversationId);
         MessageRow message = new MessageRow(UUID.randomUUID(), conversationId, numbers.seq(), numbers.changeSeq(),
@@ -192,7 +201,11 @@ class MessageService {
     @Transactional
     MessageView edit(UUID conversationId, UUID messageId, UUID userId, String text) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, userId);
-        MessageRow message = ownMessage(conversationId, messageId, userId);
+        conversation.requireNotArchived();
+        MessageRow message = find(conversationId, messageId);
+        if (!message.senderId().equals(userId)) {
+            throw new ForbiddenException("Only the sender can edit this message");
+        }
         if (message.deletedAt() != null) {
             throw new ConflictException("This message was deleted");
         }
@@ -209,11 +222,21 @@ class MessageService {
         return edited;
     }
 
-    /** Only the sender can delete. Its files go too. Deleting twice is harmless. */
+    /**
+     * The sender can delete a message, and in a channel the workspace owner can too. Its files go with
+     * it. Both also work in an archived channel (D29): files count against the workspace's storage until
+     * their message is deleted, so without this the files of an archived channel, or of someone who left,
+     * would take up space for ever. Deleting twice is harmless.
+     */
     @Transactional
     void delete(UUID conversationId, UUID messageId, UUID userId) {
         ConversationRef conversation = conversations.lockForWriting(conversationId, userId);
-        MessageRow message = ownMessage(conversationId, messageId, userId);
+        MessageRow message = find(conversationId, messageId);
+        if (!message.senderId().equals(userId) && !ownsChannel(conversation, userId)) {
+            throw new ForbiddenException(conversation.kind() == ConversationKind.CHANNEL
+                    ? "Only the sender or the workspace owner can delete this message"
+                    : "Only the sender can delete this message");
+        }
         if (message.deletedAt() != null) {
             return;
         }
@@ -225,12 +248,14 @@ class MessageService {
                 message.senderId(), message.clientMessageId(), null, message.createdAt(), message.editedAt(), now), List.of()));
     }
 
-    private MessageRow ownMessage(UUID conversationId, UUID messageId, UUID userId) {
-        MessageRow message = messages.find(conversationId, messageId)
+    /** What two people write to each other is theirs alone, whoever owns the workspace. */
+    private boolean ownsChannel(ConversationRef conversation, UUID userId) {
+        return conversation.kind() == ConversationKind.CHANNEL
+                && workspaces.roleOf(conversation.workspaceId(), userId).orElse(null) == WorkspaceRole.OWNER;
+    }
+
+    private MessageRow find(UUID conversationId, UUID messageId) {
+        return messages.find(conversationId, messageId)
                 .orElseThrow(() -> new NotFoundException("Message not found"));
-        if (!message.senderId().equals(userId)) {
-            throw new ForbiddenException("Only the sender can change this message");
-        }
-        return message;
     }
 }

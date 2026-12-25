@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
 
 import java.util.UUID;
 
@@ -129,6 +130,39 @@ class AuthFlowIntegrationTest {
     void invalidRegistrationIsRejectedWithProblemDetail() throws Exception {
         mvc.perform(post("/api/auth/register").with(csrf())
                         .contentType(MediaType.APPLICATION_JSON).content(registerJson("not-an-email", "short")))
+                .andExpect(status().isBadRequest());
+    }
+
+    /** BCrypt takes at most 72 bytes. A Devanagari letter is three. */
+    @Test
+    void aPasswordMayHaveSeventyTwoBytesHoweverManyLettersThatIs() throws Exception {
+        String email = uniqueEmail();
+        mvc.perform(post("/api/auth/register").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(registerJson(email, "क".repeat(25))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(startsWith("This password is too long")));
+
+        String longest = "क".repeat(24);
+        mvc.perform(post("/api/auth/register").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(registerJson(email, longest)))
+                .andExpect(status().isCreated());
+        mvc.perform(post("/api/auth/login").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(loginJson(email, longest)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void textThatPostgresCannotStoreIsRefused() throws Exception {
+        String nul = "\\u0000";
+        mvc.perform(post("/api/auth/register").with(csrf()).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"email": "%s", "password": "correct-horse", "displayName": "As%sha"}
+                        """.formatted(uniqueEmail(), nul)))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/auth/register").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(registerJson("a" + nul + uniqueEmail(), "correct-horse")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/auth/login").with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(loginJson("a" + nul + uniqueEmail(), "correct-horse")))
                 .andExpect(status().isBadRequest());
     }
 

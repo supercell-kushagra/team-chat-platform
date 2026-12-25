@@ -52,6 +52,9 @@ export type SearchPage = { messages: Message[]; next: string | null }
 /** Everything changed after a change number. reset: too far behind (over 500), reload the latest page. */
 export type Changes = { messages: Message[]; lastChangeSeq: number; reset: boolean }
 
+/** For a file of 5 MB on a slow connection. */
+const UPLOAD_TIME_LIMIT_MS = 120_000
+
 export const chat = {
   workspaces: () => api<Workspace[]>('/api/workspaces'),
   workspace: (id: string) => api<Workspace>(`/api/workspaces/${id}`),
@@ -96,13 +99,19 @@ export const chat = {
     ),
   changesAfter: (conversationId: string, after: number) =>
     api<Changes>(`/api/conversations/${conversationId}/messages/changes?after=${after}`),
-  send: (conversationId: string, clientMessageId: string, body: string, attachmentIds: string[]) =>
+  send: (conversationId: string, clientMessageId: string, body: string, attachmentIds: readonly string[]) =>
     api<Message>(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: { clientMessageId, body, attachmentIds } }),
   upload: (conversationId: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
-    return api<Attachment>(`/api/conversations/${conversationId}/attachments`, { method: 'POST', body: form })
+    return api<Attachment>(`/api/conversations/${conversationId}/attachments`, {
+      method: 'POST',
+      body: form,
+      timeLimit: UPLOAD_TIME_LIMIT_MS,
+    })
   },
+  /** Takes back an upload that was not sent. One that was sent stays. */
+  discardUpload: (attachmentId: string) => api<void>(`/api/attachments/${attachmentId}`, { method: 'DELETE' }),
   edit: (conversationId: string, messageId: string, body: string) =>
     api<Message>(`/api/conversations/${conversationId}/messages/${messageId}`, { method: 'PATCH', body: { body } }),
   remove: (conversationId: string, messageId: string) =>

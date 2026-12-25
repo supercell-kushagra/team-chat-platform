@@ -1,8 +1,10 @@
 package com.teamchat.platform.identity;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Locale;
 
+import com.teamchat.platform.common.web.BadRequestException;
 import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
@@ -25,6 +27,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class UserAccountService implements UserDetailsService {
 
+    /** BCrypt uses no more of a password than this, and Spring refuses to hash a longer one. */
+    static final int MAX_PASSWORD_BYTES = 72;
+
     private final UserAccountRepository accounts;
     private final PasswordEncoder passwordEncoder;
     private final Clock clock;
@@ -41,6 +46,10 @@ class UserAccountService implements UserDetailsService {
 
     @Transactional
     AuthenticatedUser register(String email, String rawPassword, String displayName) {
+        if (rawPassword.getBytes(StandardCharsets.UTF_8).length > MAX_PASSWORD_BYTES) {
+            throw new BadRequestException("This password is too long. It can have " + MAX_PASSWORD_BYTES
+                    + " English letters or digits; letters of other scripts count as two to four");
+        }
         String normalized = normalizeEmail(email);
         if (accounts.existsByEmail(normalized)) {
             throw new ConflictException("An account with this email already exists");

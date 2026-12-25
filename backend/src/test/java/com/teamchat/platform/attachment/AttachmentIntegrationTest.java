@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +27,8 @@ import com.teamchat.platform.AppInstance;
 import com.teamchat.platform.ObjectStore;
 import com.teamchat.platform.TestApi;
 import com.teamchat.platform.TestApi.TestUser;
+
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -109,6 +113,13 @@ class AttachmentIntegrationTest {
 
     private static void cleanUp() {
         app.context().getBean(AttachmentCleanUp.class).run();
+    }
+
+    /** An application using this test's store, with extra settings. */
+    private static AppInstance start(String... extra) {
+        var properties = new ArrayList<>(ObjectStore.connection());
+        properties.addAll(List.of(extra));
+        return AppInstance.start(properties.toArray(String[]::new));
     }
 
     @Test
@@ -217,9 +228,7 @@ class AttachmentIntegrationTest {
         assertThat(download(link.replace(first.toString(), second.toString())).statusCode()).isEqualTo(403);
         assertThat(download(link.substring(0, link.indexOf('?'))).statusCode()).isEqualTo(403);
 
-        var properties = new ArrayList<>(ObjectStore.connection());
-        properties.add("--chat.files.link-lifetime=PT1S");
-        try (AppInstance shortLived = AppInstance.start(properties.toArray(String[]::new))) {
+        try (AppInstance shortLived = start("--chat.files.link-lifetime=PT1S")) {
             String brief = shortLived.api().get(owner, ObjectStore.endpoint() + "/api/attachments/{id}", first)
                     .andReturn().getResponse().getRedirectedUrl();
             assertThat(download(brief).statusCode()).isEqualTo(200);
@@ -243,6 +252,44 @@ class AttachmentIntegrationTest {
         cleanUp();
         assertThat(rows(file)).isZero();
         assertThat(download(linkFromBefore).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void anUploadCanBeTakenBackUntilItIsSent() throws Exception {
+        UUID file = uploaded(owner, general, png(100));
+        api.delete(bob, "/api/attachments/{id}", file).andExpect(status().isNotFound());
+        link(owner, file);
+
+        api.delete(owner, "/api/attachments/{id}", file).andExpect(status().isNoContent());
+        assertNoLink(owner, file);
+        api.sendWithFiles(owner, general, UUID.randomUUID(), "hi", List.of(file)).andExpect(status().isBadRequest());
+        cleanUp();
+        assertThat(rows(file)).as("without waiting an hour").isZero();
+
+        // Once sent, it goes only with its message.
+        UUID sent = uploaded(owner, general, png(100));
+        api.sendWithFiles(owner, general, UUID.randomUUID(), "hi", List.of(sent)).andExpect(status().isCreated());
+        api.delete(owner, "/api/attachments/{id}", sent).andExpect(status().isNotFound());
+        link(bob, sent);
+    }
+
+    @Test
+    void theOwnerCanFreeTheSpaceOfSomeoneWhoLeft() throws Exception {
+        UUID file = uploaded(bob, general, png(100));
+        UUID message = TestApi.readId(api.sendWithFiles(bob, general, UUID.randomUUID(), "hi", List.of(file)), "$.id");
+        api.delete(owner, "/api/workspaces/{w}/members/{u}", workspaceId, bob.id()).andExpect(status().isNoContent());
+
+        api.delete(owner, "/api/conversations/{c}/messages/{m}", general, message).andExpect(status().isNoContent());
+        cleanUp();
+        assertThat(rows(file)).isZero();
+    }
+
+    @Test
+    void anArchivedChannelTakesNoFiles() throws Exception {
+        UUID random = api.createChannel(owner, workspaceId, "random", false);
+        api.post(owner, "/api/conversations/{c}/archive", null, random).andExpect(status().isOk());
+        api.upload(owner, random, "a.png", png(100)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("This channel is archived and read-only"));
     }
 
     @Test
@@ -301,6 +348,49 @@ class AttachmentIntegrationTest {
     }
 
     @Test
+    void filesTheStoreRefusesToDeleteDontHoldUpTheOthers() throws Exception {
+        List<UUID> files = new ArrayList<>();
+        for (int i = 0; i < AttachmentCleanUp.BATCH + 5; i++) {
+            files.add(uploaded(owner, general, png(100)));
+        }
+        // All removed in one instant, so they are taken in the order of their IDs: more than a whole
+        // batch of refused ones comes before the only one that can be deleted.
+        jdbc.sql("UPDATE attachment SET removed_at = '2026-01-01T10:00:00Z' WHERE id IN (:ids)").param("ids", files).update();
+        UUID last = files.stream().max(Comparator.comparing(UUID::toString)).orElseThrow();
+
+        HttpServer store = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        store.createContext("/", request -> {
+            request.sendResponseHeaders(request.getRequestURI().getPath().endsWith(last.toString()) ? 204 : 403, -1);
+            request.close();
+        });
+        store.start();
+        try (AppInstance other = AppInstance.start("--chat.files.endpoint=http://localhost:" + store.getAddress().getPort())) {
+            other.context().getBean(AttachmentCleanUp.class).run();
+        } finally {
+            store.stop(0);
+        }
+        assertThat(rows(last)).isZero();
+        assertThat(rows(files.toArray(UUID[]::new))).as("the others are kept, to be tried again").isEqualTo(files.size() - 1);
+        cleanUp();
+        assertThat(rows(files.toArray(UUID[]::new))).isZero();
+    }
+
+    @Test
+    void theCleanUpRunsByItself() throws Exception {
+        try (AppInstance cutOff = AppInstance.start("--chat.files.endpoint=http://localhost:1")) {
+            cutOff.api().upload(owner, general, "a.png", png(100)).andExpect(status().isServiceUnavailable());
+        }
+        try (AppInstance ignored = start("--chat.files.clean-up-interval=PT1S")) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (jdbc.sql("SELECT count(*) FROM attachment WHERE conversation_id = :c").param("c", general)
+                    .query(Integer.class).single() > 0) {
+                assertThat(System.nanoTime()).as("the failed upload still takes up space").isLessThan(deadline);
+                Thread.sleep(100);
+            }
+        }
+    }
+
+    @Test
     void aMessageNeedsTextOrAFile() throws Exception {
         UUID file = uploaded(owner, general, png(100));
         UUID message = TestApi.readId(api.sendWithFiles(owner, general, UUID.randomUUID(), "  ", List.of(file))
@@ -316,13 +406,14 @@ class AttachmentIntegrationTest {
 
     @Test
     void uploadsAtOnceCannotGoOverTheWorkspacesLimitTogether() throws Exception {
-        var properties = new ArrayList<>(ObjectStore.connection());
-        properties.add("--chat.files.workspace-limit=350B");
-        try (AppInstance small = AppInstance.start(properties.toArray(String[]::new));
+        // Two instances, as in production: taking turns within one of them would not be enough.
+        try (AppInstance small = start("--chat.files.workspace-limit=350B");
+             AppInstance other = start("--chat.files.workspace-limit=350B");
              var threads = Executors.newFixedThreadPool(8)) {
             var uploads = new ArrayList<Future<Integer>>();
             for (int i = 0; i < 8; i++) {
-                uploads.add(threads.submit(() -> small.api().upload(bob, general, "a.png", png(100))
+                TestApi instance = (i % 2 == 0 ? small : other).api();
+                uploads.add(threads.submit(() -> instance.upload(bob, general, "a.png", png(100))
                         .andReturn().getResponse().getStatus()));
             }
             List<Integer> statuses = new ArrayList<>();
@@ -333,8 +424,8 @@ class AttachmentIntegrationTest {
             assertThat(statuses).filteredOn(s -> s == 201).hasSize(3);
 
             // Other workspaces have their own.
-            UUID other = api.createWorkspace(owner, "Other");
-            small.api().upload(owner, api.generalChannel(owner, other), "a.png", png(300)).andExpect(status().isCreated());
+            UUID second = api.createWorkspace(owner, "Second");
+            small.api().upload(owner, api.generalChannel(owner, second), "a.png", png(300)).andExpect(status().isCreated());
 
             // Room comes back once the files are really gone, not before.
             jdbc.sql("UPDATE attachment SET removed_at = now() WHERE workspace_id = :ws").param("ws", workspaceId).update();

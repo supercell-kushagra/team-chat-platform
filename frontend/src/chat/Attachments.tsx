@@ -5,7 +5,7 @@ import { fileSize } from './files'
  * The files of a message. The address is our API, which checks membership and redirects to a link
  * valid for five minutes, so nothing here can go stale.
  */
-export function Attachments({ files }: { files: Attachment[] }) {
+export function Attachments({ files }: { files: readonly Attachment[] }) {
   if (files.length === 0) return null
   return (
     <div className="mt-1 flex flex-wrap items-start gap-2">

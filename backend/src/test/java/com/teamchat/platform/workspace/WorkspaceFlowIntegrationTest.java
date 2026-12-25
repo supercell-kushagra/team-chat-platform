@@ -199,6 +199,7 @@ class WorkspaceFlowIntegrationTest {
         api.post(owner, "/api/workspaces", """
                 {"name": "%s"}
                 """.formatted("x".repeat(81))).andExpect(status().isBadRequest());
+        api.post(owner, "/api/workspaces", "{\"name\": \"a\\u0000b\"}").andExpect(status().isBadRequest());
     }
 
     @Test

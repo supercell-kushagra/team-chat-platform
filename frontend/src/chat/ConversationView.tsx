@@ -1,40 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { ApiError } from '../api/client'
+import { useNavigate } from 'react-router'
+import { ApiError, isTransient } from '../api/client'
 import { chat, conversationLabel, type Attachment, type Conversation, type Member, type Message } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import type { LiveSocket } from '../realtime/liveSocket'
 import { Attachments } from './Attachments'
-import { ConversationSync, type SyncView } from './conversationSync'
+import { ConversationSync, FETCH_AGAIN_MS, type SyncView } from './conversationSync'
 import { ACCEPTED_TYPES, fileSize, MAX_FILES, refusal } from './files'
-
-/**
- * A message not yet confirmed by the server. "sending" ones are retried by themselves, with the same
- * client message ID, until they are stored or a minute has passed (PRD 5.7).
- */
-type Pending = { clientMessageId: string; body: string; files: Attachment[]; since: number; state: 'sending' | 'failed'; error?: string }
+import type { Outbox, Pending } from './outbox'
 
 /** A file chosen for the message being written. It is uploaded at once; stored is set when that worked. */
 type Upload = { key: string; name: string; size: number; stored?: Attachment; error?: string }
-
-const SEND_GIVE_UP_MS = 60_000
-const SEND_RETRY_EVERY_MS = 3000
 
 /** "Is typing" disappears this long after the last sign of it (PRD 3.6). */
 const TYPING_SHOWN_MS = 5000
 
 /** Messages arriving in a burst are marked read together. */
 const MARK_READ_DELAY_MS = 300
-
-function failureText(err: unknown): string {
-  if (isTransient(err)) return 'Not sent: check your connection'
-  const { status, retryAfter, message } = err as ApiError
-  return status === 429 ? `Slow down: try again in ${retryAfter ?? 'a few'} s` : message
-}
-
-/** No answer at all, or the proxy saying the app is unavailable: worth trying again. */
-function isTransient(err: unknown): boolean {
-  return !(err instanceof ApiError) || err.status === 502 || err.status === 503 || err.status === 504
-}
 
 function uploadFailureText(err: unknown): string {
   // A proxy's own answers have no text worth showing.
@@ -43,80 +25,44 @@ function uploadFailureText(err: unknown): string {
   return err.message
 }
 
+/** If this fails, the server removes the file after an hour. If it was sent after all, it stays. */
+function discardUpload(file: Attachment) {
+  chat.discardUpload(file.id).catch(() => {})
+}
+
 type Props = {
   conversationId: string
   live: LiveSocket
+  /** The messages on their way. Owned by the page, so that they are still sent after leaving this conversation. */
+  outbox: Outbox
   members: Member[]
   isOwner: boolean
   onChanged: () => void
   onRead: (conversationId: string, seq: number) => void
 }
 
-export function ConversationView({ conversationId, live, members, isOwner, onChanged, onRead }: Props) {
+export function ConversationView({ conversationId, live, outbox, members, isOwner, onChanged, onRead }: Props) {
   const { user } = useAuth()
+  const navigate = useNavigate()
   const [conversation, setConversation] = useState<Conversation | null>(null)
   const [view, setView] = useState<SyncView>({ messages: [], hasMore: false, loaded: false })
-  const [pending, setPending] = useState<Pending[]>([])
+  const [pending, setPending] = useState<readonly Pending[]>([])
   const [draft, setDraft] = useState('')
   const [uploads, setUploads] = useState<Upload[]>([])
+  /** The files of the message being written, by key: null while still uploading. */
+  const attached = useRef(new Map<string, Attachment | null>())
   const fileInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState<string | null>(null)
   const [needsJoin, setNeedsJoin] = useState(false)
-  const [editing, setEditing] = useState<{ id: string; body: string } | null>(null)
+  const [editing, setEditing] = useState<{ id: string; body: string; error?: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const syncRef = useRef<ConversationSync | null>(null)
-  const pendingRef = useRef<Pending[]>([])
-  const inFlight = useRef(new Set<string>())
 
   const [typing, setTyping] = useState<ReadonlySet<string>>(new Set())
   const typingTimers = useRef(new Map<string, number>())
 
   const names = new Map(members.map((m) => [m.userId, m.displayName]))
   const messages = view.messages
-
-  useEffect(() => {
-    pendingRef.current = pending
-  }, [pending])
-
-  const updatePending = useCallback((clientMessageId: string, change: (p: Pending) => Pending | null) => {
-    setPending((list) =>
-      list.flatMap((p) => {
-        if (p.clientMessageId !== clientMessageId) return [p]
-        const next = change(p)
-        return next ? [next] : []
-      }),
-    )
-  }, [])
-
-  /**
-   * The client message ID is chosen once, before the first attempt. Every retry sends the same ID,
-   * so if an earlier attempt actually reached the server, the server returns that message instead of
-   * storing a second copy (PRD 5.2).
-   */
-  const deliver = useCallback(
-    async (item: Pending) => {
-      if (inFlight.current.has(item.clientMessageId)) return
-      inFlight.current.add(item.clientMessageId)
-      try {
-        const stored = await chat.send(conversationId, item.clientMessageId, item.body, item.files.map((f) => f.id))
-        syncRef.current?.receive(stored)
-        updatePending(item.clientMessageId, () => null)
-      } catch (err) {
-        if (isTransient(err) && Date.now() - item.since < SEND_GIVE_UP_MS) return // still "sending…"
-        // The text stays on screen with a Retry button, so being told to slow down loses nothing.
-        updatePending(item.clientMessageId, (p) => ({ ...p, state: 'failed', error: failureText(err) }))
-      } finally {
-        inFlight.current.delete(item.clientMessageId)
-      }
-    },
-    [conversationId, updatePending],
-  )
-
-  const retryPending = useCallback(() => {
-    for (const p of pendingRef.current) {
-      if (p.state === 'sending') void deliver(p)
-    }
-  }, [deliver])
 
   const setTypingFor = useCallback(function update(userId: string, isTyping: boolean) {
     window.clearTimeout(typingTimers.current.get(userId))
@@ -138,20 +84,46 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
     return () => timers.forEach((timer) => window.clearTimeout(timer))
   }, [])
 
-  // The parent gives this component key={conversationId}, so switching conversations mounts a fresh
-  // one with empty state; nothing needs resetting here.
+  // Leaving the conversation drops the message being written, and its files with it.
   useEffect(() => {
-    chat.conversation(conversationId).then(setConversation).catch((err: unknown) => {
-      setError(err instanceof ApiError ? err.message : 'Could not load this conversation')
-    })
+    const files = attached.current
+    return () => {
+      files.forEach((stored) => stored && discardUpload(stored))
+      files.clear()
+    }
+  }, [])
 
+  // The conversation itself: its name, and whether it is archived or joined. Opened while offline, it
+  // shows "Loading…" until this gets an answer.
+  useEffect(() => {
+    let again: number | undefined
+    let left = false
+    function load() {
+      chat.conversation(conversationId).then(setConversation, (err: unknown) => {
+        if (left) return
+        if (isTransient(err)) again = window.setTimeout(load, FETCH_AGAIN_MS)
+        else setError((err as ApiError).message)
+      })
+    }
+    load()
+    return () => {
+      left = true
+      window.clearTimeout(again)
+    }
+  }, [conversationId])
+
+  // Its messages. The parent gives this component key={conversationId}, so switching conversations
+  // mounts a fresh one with empty state; nothing needs resetting here.
+  useEffect(() => {
     const sync = new ConversationSync(
       {
         latest: () => chat.history(conversationId),
         changesAfter: (after) => chat.changesAfter(conversationId, after),
+        before: (seq) => chat.history(conversationId, seq),
       },
       (next) => {
         setView(next)
+        outbox.confirm(next.messages)
         if (next.loaded) setNeedsJoin(false)
       },
       (err) => {
@@ -161,17 +133,17 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
           sync.stop()
           setError('This conversation is no longer available to you')
         }
-        // Anything else (offline, a restart) is retried: by the next gap check or reconnect.
+        // No answer (offline, a restart): it tries again by itself.
       },
     )
     syncRef.current = sync
+    const detach = outbox.attach({ onPending: setPending, onStored: (message) => sync.receive(message) })
     // Load now rather than wait for the socket: anything missed before it is ready is fetched when
     // it says "ready".
     void sync.start()
     const unsubscribe = live.subscribe((event) => {
       if (event.kind === 'ready') {
         void sync.resync()
-        retryPending()
       } else if (event.frame.type === 'message' && event.frame.data.conversationId === conversationId) {
         sync.receive(event.frame.data)
         setTypingFor(event.frame.data.senderId, false)
@@ -179,13 +151,12 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
         setTypingFor(event.frame.data.userId, true)
       }
     })
-    const timer = window.setInterval(retryPending, SEND_RETRY_EVERY_MS)
     return () => {
-      window.clearInterval(timer)
       unsubscribe()
+      detach()
       sync.stop()
     }
-  }, [conversationId, live, retryPending, setTypingFor])
+  }, [conversationId, live, outbox, setTypingFor])
 
   const lastSeq = messages.at(-1)?.seq
   useEffect(() => {
@@ -214,21 +185,22 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
   }, [conversationId, joined, lastSeq, onRead])
 
   async function loadOlder() {
-    const first = messages[0]
-    if (!first) return
-    syncRef.current?.addOlder(await chat.history(conversationId, first.seq))
+    setError(null)
+    try {
+      await syncRef.current?.loadOlder()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not load older messages: check your connection')
+    }
   }
 
   function onSend(event: FormEvent) {
     event.preventDefault()
     const body = draft.trim()
     if (!uploadsReady || (!body && uploads.length === 0)) return
-    const files = uploads.flatMap((u) => (u.stored ? [u.stored] : []))
-    const item: Pending = { clientMessageId: crypto.randomUUID(), body, files, since: Date.now(), state: 'sending' }
-    setPending((list) => [...list, item])
+    outbox.add(body, uploads.flatMap((u) => (u.stored ? [u.stored] : [])))
+    attached.current.clear() // they are that message's now
     setDraft('')
     setUploads([])
-    void deliver(item)
   }
 
   function chooseFiles(chosen: File[]) {
@@ -241,20 +213,30 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       const upload: Upload = { key: crypto.randomUUID(), name: file.name, size: file.size, error: refusal(file) ?? undefined }
       setUploads((list) => [...list, upload])
       if (upload.error) continue
+      attached.current.set(upload.key, null)
       const update = (change: Partial<Upload>) =>
         setUploads((list) => list.map((u) => (u.key === upload.key ? { ...u, ...change } : u)))
       chat.upload(conversationId, file).then(
-        (stored) => update({ stored }),
+        (stored) => {
+          if (!attached.current.has(upload.key)) return discardUpload(stored) // taken out meanwhile
+          attached.current.set(upload.key, stored)
+          update({ stored })
+        },
         (err: unknown) => update({ error: uploadFailureText(err) }),
       )
     }
   }
 
-  /** The user decides to try again after a failure: another minute of automatic retries. */
-  function retryNow(item: Pending) {
-    const restarted: Pending = { ...item, since: Date.now(), state: 'sending', error: undefined }
-    updatePending(item.clientMessageId, () => restarted)
-    void deliver(restarted)
+  /** Takes a file out of the message. An upload nobody sends would take up the workspace's space for an hour. */
+  function takeOut({ key, stored }: Upload) {
+    attached.current.delete(key)
+    setUploads((list) => list.filter((u) => u.key !== key))
+    if (stored) discardUpload(stored)
+  }
+
+  function discard(item: Pending) {
+    outbox.discard(item.clientMessageId)
+    item.files.forEach(discardUpload)
   }
 
   async function saveEdit() {
@@ -263,12 +245,15 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
       syncRef.current?.receive(await chat.edit(conversationId, editing.id, editing.body))
       setEditing(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the edit')
+      // Kept with the edit, so that it goes away with it.
+      const error = err instanceof ApiError ? err.message : 'Could not save the edit'
+      setEditing((now) => now && { ...now, error })
     }
   }
 
   async function deleteMessage(message: Message) {
     if (!window.confirm('Delete this message?')) return
+    setError(null)
     try {
       await chat.remove(conversationId, message.id)
       // The delete returns no body. Its live event will come, but fetch it now in case it doesn't.
@@ -282,9 +267,22 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
     setError(null)
     try {
       await action()
-      setConversation(await chat.conversation(conversationId))
       onChanged()
+      setConversation(await chat.conversation(conversationId))
       await syncRef.current?.start()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Something went wrong')
+    }
+  }
+
+  async function leave({ privateChannel, workspaceId }: Conversation) {
+    if (!privateChannel) return act(() => chat.leave(conversationId))
+    // From outside, a private channel is "not found": there is nothing left to show here.
+    setError(null)
+    try {
+      await chat.leave(conversationId)
+      onChanged()
+      navigate(`/w/${workspaceId}`)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong')
     }
@@ -315,7 +313,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
             <AddPeople conversationId={conversationId} members={members} onAdded={() => void act(async () => {})} />
           )}
           {isChannel && conversation.joined && !conversation.defaultChannel && (
-            <button className="rounded border border-slate-300 px-2 py-1" onClick={() => void act(() => chat.leave(conversationId))}>
+            <button className="rounded border border-slate-300 px-2 py-1" onClick={() => void leave(conversation)}>
               Leave
             </button>
           )}
@@ -347,26 +345,32 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                 Load older messages
               </button>
             )}
-            {messages.length === 0 && pending.length === 0 && <p className="text-sm text-slate-500">No messages yet.</p>}
+            {messages.length === 0 && pending.length === 0 && (
+              <p className="text-sm text-slate-500">{view.loaded ? 'No messages yet.' : 'Loading…'}</p>
+            )}
             <ul className="space-y-2">
               {messages.map((m) => {
                 const mine = m.senderId === user?.id
+                // The server decides for itself; this only hides buttons that would be refused.
+                const canEdit = mine && !readOnly
+                const canDelete = mine || (isOwner && isChannel)
                 return (
                   <li key={m.seq} className="group">
                     <div className="flex items-baseline gap-2">
                       <span className="text-sm font-semibold">{names.get(m.senderId) ?? 'Former member'}</span>
                       <span className="text-xs text-slate-400">{new Date(m.createdAt).toLocaleTimeString()}</span>
-                      {mine && !m.deleted && !readOnly && editing?.id !== m.id && (
+                      {(canEdit || canDelete) && !m.deleted && editing?.id !== m.id && (
                         <span className="hidden gap-2 text-xs text-slate-500 group-hover:flex">
-                          <button onClick={() => setEditing({ id: m.id, body: m.body ?? '' })}>Edit</button>
-                          <button onClick={() => void deleteMessage(m)}>Delete</button>
+                          {canEdit && <button onClick={() => setEditing({ id: m.id, body: m.body ?? '' })}>Edit</button>}
+                          {canDelete && <button onClick={() => void deleteMessage(m)}>Delete</button>}
                         </span>
                       )}
                     </div>
                     {editing?.id === m.id ? (
-                      <div className="mt-1 flex gap-2">
+                      <div className="mt-1 flex flex-wrap gap-2">
                         <input
                           className="flex-1 rounded border border-slate-300 px-2 py-1 text-sm"
+                          aria-label="Edit message"
                           value={editing.body}
                           maxLength={4000}
                           onChange={(e) => setEditing({ id: m.id, body: e.target.value })}
@@ -374,6 +378,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                         />
                         <button className="text-sm text-blue-700" onClick={() => void saveEdit()}>Save</button>
                         <button className="text-sm text-slate-500" onClick={() => setEditing(null)}>Cancel</button>
+                        {editing.error && <p className="w-full text-xs text-red-700">{editing.error}</p>}
                       </div>
                     ) : m.deleted ? (
                       <p className="text-sm italic text-slate-400">message deleted</p>
@@ -396,13 +401,8 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                   {p.state === 'failed' ? (
                     <p className="text-xs text-red-700">
                       {p.error}{' '}
-                      <button className="underline" onClick={() => retryNow(p)}>Retry</button>{' '}
-                      <button
-                        className="underline"
-                        onClick={() => setPending((list) => list.filter((x) => x.clientMessageId !== p.clientMessageId))}
-                      >
-                        Discard
-                      </button>
+                      <button className="underline" onClick={() => outbox.retry(p.clientMessageId)}>Retry</button>{' '}
+                      <button className="underline" onClick={() => discard(p)}>Discard</button>
                     </p>
                   ) : (
                     <p className="text-xs text-slate-400">Sending…</p>
@@ -425,7 +425,7 @@ export function ConversationView({ conversationId, live, members, isOwner, onCha
                 <li key={u.key} className={`flex items-center gap-2 rounded border px-2 py-1 text-xs ${u.error ? 'border-red-300 text-red-700' : 'border-slate-300'}`}>
                   <span className="max-w-40 truncate">{u.name}</span>
                   <span>{u.error ?? (u.stored ? fileSize(u.size) : 'uploading…')}</span>
-                  <button type="button" aria-label={`Remove ${u.name}`} onClick={() => setUploads((list) => list.filter((x) => x.key !== u.key))}>✕</button>
+                  <button type="button" aria-label={`Remove ${u.name}`} onClick={() => takeOut(u)}>✕</button>
                 </li>
               ))}
             </ul>

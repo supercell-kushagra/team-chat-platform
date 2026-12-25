@@ -122,11 +122,15 @@ class ConversationRepository {
     /**
      * Adds a member. A new member starts with everything already in the conversation marked as read,
      * so joining doesn't produce a wall of unread messages. Returns false if already a member.
+     *
+     * <p>{@code FOR KEY SHARE} makes the read of {@code last_message_seq} wait for a send in progress,
+     * and then see its message. Without it the number is read first, and only the foreign key check
+     * waits: the newcomer would start with that one message unread.
      */
     boolean addMember(UUID conversationId, UUID userId, Instant now) {
         return jdbc.sql("""
                 INSERT INTO conversation_member (conversation_id, user_id, last_read_seq, joined_at)
-                SELECT c.id, :u, c.last_message_seq, :now FROM conversation c WHERE c.id = :c
+                SELECT c.id, :u, c.last_message_seq, :now FROM conversation c WHERE c.id = :c FOR KEY SHARE
                 ON CONFLICT (conversation_id, user_id) DO NOTHING
                 """)
                 .param("c", conversationId).param("u", userId).param("now", toDb(now))

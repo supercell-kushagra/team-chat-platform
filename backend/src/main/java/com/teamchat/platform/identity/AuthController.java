@@ -2,6 +2,7 @@ package com.teamchat.platform.identity;
 
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
+import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -55,13 +56,13 @@ class AuthController {
     }
 
     record RegisterRequest(
-            @NotBlank @Email @Size(max = 320) String email,
-            // BCrypt only uses the first 72 bytes of a password, so longer passwords are rejected.
-            @NotBlank @Size(min = 8, max = 72) String password,
-            @NotBlank @Size(max = 100) String displayName) {
+            @NotBlank @Email @Size(max = 320) @StorableText String email,
+            // The upper limit is in bytes, not characters: UserAccountService checks it.
+            @NotBlank @Size(min = 8) String password,
+            @NotBlank @Size(max = 100) @StorableText String displayName) {
     }
 
-    record LoginRequest(@NotBlank String email, @NotBlank String password) {
+    record LoginRequest(@NotBlank @StorableText String email, @NotBlank String password) {
     }
 
     record UserResponse(String id, String email, String displayName) {

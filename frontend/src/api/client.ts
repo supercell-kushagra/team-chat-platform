@@ -27,15 +27,26 @@ export class ApiError extends Error {
   }
 }
 
+/** No answer at all, or the proxy saying the app is unavailable: worth trying again. */
+export function isTransient(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status === 502 || error.status === 503 || error.status === 504
+}
+
+/**
+ * A request without an answer after this long has failed. Without a limit it could hang for ever, e.g.
+ * after a laptop wakes up, and whatever waits for it would too.
+ */
+export const TIME_LIMIT_MS = 15_000
+
 function readCookie(name: string): string | null {
   const match = document.cookie.split('; ').find((part) => part.startsWith(`${name}=`))
   return match ? decodeURIComponent(match.slice(name.length + 1)) : null
 }
 
-async function ensureCsrfToken(): Promise<string> {
+async function ensureCsrfToken(signal: AbortSignal): Promise<string> {
   let token = readCookie('XSRF-TOKEN')
   if (!token) {
-    await fetch('/api/auth/csrf', { credentials: 'same-origin' })
+    await fetch('/api/auth/csrf', { credentials: 'same-origin', signal })
     token = readCookie('XSRF-TOKEN')
   }
   return token ?? ''
@@ -44,12 +55,15 @@ async function ensureCsrfToken(): Promise<string> {
 type RequestOptions = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
+  /** In milliseconds, for the whole request. */
+  timeLimit?: number
 }
 
-export async function api<T>(path: string, { method = 'GET', body }: RequestOptions = {}): Promise<T> {
+export async function api<T>(path: string, { method = 'GET', body, timeLimit = TIME_LIMIT_MS }: RequestOptions = {}): Promise<T> {
+  const signal = AbortSignal.timeout(timeLimit)
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') {
-    headers['X-XSRF-TOKEN'] = await ensureCsrfToken()
+    headers['X-XSRF-TOKEN'] = await ensureCsrfToken(signal)
   }
   const isForm = body instanceof FormData
   if (body !== undefined && !isForm) {
@@ -63,6 +77,7 @@ export async function api<T>(path: string, { method = 'GET', body }: RequestOpti
     headers,
     body: payload as BodyInit | undefined,
     credentials: 'same-origin',
+    signal,
   })
 
   if (!response.ok) {

@@ -198,9 +198,7 @@ class ConversationService {
         if (c.kind() == ConversationKind.DM) {
             throw new BadRequestException("People can't be added to a direct message");
         }
-        if (c.archivedAt() != null) {
-            throw new ConflictException("This channel is archived and read-only");
-        }
+        ConversationAccessService.ref(c).requireNotArchived();
         workspaces.lockRoleOf(c.workspaceId(), newMemberId)
                 .orElseThrow(() -> new NotFoundException("Member not found"));
         conversations.addMember(c.id(), newMemberId, clock.instant());
@@ -220,7 +218,7 @@ class ConversationService {
             throw new BadRequestException("#" + GENERAL + " can't be archived");
         }
         // Takes the conversation row lock, so it waits for any send in progress, and every send
-        // after it sees the archive (ConversationAccess.lockForWriting).
+        // after it sees the archive (ConversationRef.requireNotArchived).
         conversations.archive(c.id(), clock.instant());
         return view(conversations.find(c.id()).orElseThrow(), actorId);
     }

@@ -27,8 +27,12 @@ public interface ConversationAccess {
      *       here, one at a time; writers to other conversations don't wait.</li>
      *   <li>{@code FOR SHARE} on the caller's membership row, so a removal can't complete in the
      *       middle of this write.</li>
-     *   <li>An archived conversation is read-only: 409.</li>
      * </ol>
+     *
+     * <p>Archived channels are not refused here, because deleting, and answering a retry of a message
+     * stored before, still work there. Everything else must call
+     * {@link ConversationRef#requireNotArchived()}. Archiving takes the same row lock, so the answer
+     * holds until the caller's transaction ends.
      *
      * <p>The order matters. Every writer takes the conversation lock before any other row lock, so
      * writers queue in one place and can't deadlock. Without step 1, two sends by the same user

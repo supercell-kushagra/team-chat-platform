@@ -1,5 +1,8 @@
 # Added on top of the main application.yml in tests.
-# Most tests send faster than a person may. Tests about the limits turn them back on.
 chat:
+  # Most tests send faster than a person may. Tests about the limits turn them back on.
   rate-limit:
     enabled: false
+  files:
+    # Tests run the clean-up themselves: a scheduled run could take files a test is still looking at.
+    clean-up-interval: PT24H

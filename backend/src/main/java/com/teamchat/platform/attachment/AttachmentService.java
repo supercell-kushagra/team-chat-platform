@@ -84,6 +84,7 @@ class AttachmentService implements MessageAttachments {
      */
     AttachmentView upload(UUID conversationId, UUID userId, MultipartFile file) {
         var conversation = conversations.requireMember(conversationId, userId);
+        conversation.requireNotArchived();
         if (workspaces.isDemo(conversation.workspaceId())) {
             throw new ForbiddenException("Files can't be attached in a demo workspace");
         }
@@ -102,7 +103,7 @@ class AttachmentService implements MessageAttachments {
             attachments.lockStorage(row.workspaceId());
             if (attachments.storedBytes(row.workspaceId()) + row.sizeBytes() > limit.toBytes()) {
                 throw new ConflictException("This workspace has used its " + limit.toMegabytes()
-                        + " MB for files. Delete messages with files to make room; it can take 15 minutes");
+                        + " MB for files. Delete messages with files to make room, then wait a minute");
             }
             attachments.insert(row, clock.instant());
         });
@@ -113,6 +114,16 @@ class AttachmentService implements MessageAttachments {
             throw e;
         }
         return view(row);
+    }
+
+    /**
+     * Its uploader took it out of the message before sending. Without this it would hold its space for
+     * an hour. A file that was sent goes only with its message.
+     */
+    void discard(UUID attachmentId, UUID userId) {
+        if (!attachments.markUnsentRemoved(attachmentId, userId, clock.instant())) {
+            throw notFound();
+        }
     }
 
     private static byte[] header(MultipartFile file) {

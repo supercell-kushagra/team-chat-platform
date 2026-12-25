@@ -4,6 +4,7 @@ import { ApiError } from '../api/client'
 import { chat, conversationLabel, type Conversation, type Member, type Workspace } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import { ConversationView } from '../chat/ConversationView'
+import { Outboxes } from '../chat/outbox'
 import { SearchPanel } from '../chat/SearchPanel'
 import { UnreadTracker } from '../chat/unreadTracker'
 import { ChannelsPanel, InvitesPanel, MembersPanel, OnlineDot } from '../chat/WorkspacePanels'
@@ -67,6 +68,17 @@ export function WorkspacePage() {
     memberIds.current = new Set(members.map((m) => m.userId))
   }, [members])
 
+  // Kept by the page, not by the open conversation: switching to another one must not lose a message
+  // that is still being sent (PRD 5.7).
+  const outboxes = useMemo(
+    () => new Outboxes((id, item) => chat.send(id, item.clientMessageId, item.body, item.files.map((f) => f.id))),
+    // New ones for another workspace or user: nobody may send what somebody else wrote.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [workspaceId, userId],
+  )
+
+  useEffect(() => () => outboxes.clear(), [outboxes])
+
   const onRead = useCallback((id: string, seq: number) => tracker.read(id, seq), [tracker])
 
   useEffect(() => {
@@ -96,6 +108,7 @@ export function WorkspacePage() {
         // Back after a disconnect: the sidebar may have missed new DMs or channels.
         void refresh()
         loadPresence()
+        outboxes.resume()
       } else if (event.frame.type === 'workspace.removed') {
         socket.close()
         setRemoved(true)
@@ -125,7 +138,7 @@ export function WorkspacePage() {
       unsubscribe()
       socket.close()
     }
-  }, [live, refresh, loadPresence, tracker])
+  }, [live, refresh, loadPresence, tracker, outboxes])
 
   if (removed) {
     return <p className="mt-16 text-center text-slate-600">You're no longer a member of this workspace. <Link className="text-blue-700" to="/">Back</Link></p>
@@ -200,6 +213,7 @@ export function WorkspacePage() {
             key={conversationId}
             conversationId={conversationId}
             live={live}
+            outbox={outboxes.of(conversationId)}
             members={members}
             isOwner={isOwner}
             onChanged={() => void refresh()}

@@ -127,6 +127,7 @@ They differ because an edit or delete changes an old message without creating a 
 1. SELECT … FROM conversation WHERE id = ? FOR UPDATE      ← lock the conversation row
 2. existing = message WHERE sender_id = ? AND client_message_id = ?
    if found → return it (a retry: nothing new happens)
+   if the channel is archived → 409
 3. UPDATE conversation SET last_message_seq = last_message_seq + 1,
                            last_change_seq  = last_change_seq  + 1
 4. INSERT message (seq, change_seq, …)
@@ -141,8 +142,11 @@ Why this works:
 - **Ordered:** the row lock queues concurrent senders in one conversation, so each gets the next number in turn. Different conversations don't block each other.
 - **No duplicates:** the retry check (step 2) happens while holding the lock. So two copies of the same request arriving at once are handled one after the other, and the second finds the first. The unique constraint on `(sender_id, client_message_id)` is the database backstop, as the CHECK constraints were in project 1.
 - **Cost:** one row per conversation is a hot spot. Sends into one channel are serialised. That is acceptable at chat speeds (people type slowly) and is measured in the load test (§13). If one channel ever became extremely busy, the next step would be numbering in batches. It won't be built without a measured need.
+- **The retry check comes before the archive check.** If a message was stored, its answer was lost and the channel was then archived, the retry must still say "stored": everyone can read that message.
 
 Edit and delete take the same lock and bump only `last_change_seq`.
+
+**Who may change a message (D29).** Only the sender can edit, and not in an archived channel. The sender can delete, and in a channel the workspace owner can too, both also when it is archived. Files count against the workspace's storage until their message is deleted (§10), so otherwise the files of an archived channel or of a removed member would take up space for ever. In a direct message only the sender can delete.
 
 **Lock order (D17).** Every write takes the conversation row lock before any other row lock. A send
 also takes a shared lock on the sender's membership row (so a removal can't complete mid-send) and
@@ -150,6 +154,11 @@ later updates that row (read position). If the conversation lock were skipped, t
 would deadlock: one holding the counter row and waiting for the membership row, the other holding a
 shared lock on the membership row and waiting for the counter row. The step 2 "remove the lock"
 drill produced exactly that. With the conversation lock first, writers queue in one place.
+
+**Joining waits for a send in progress.** Joining a channel marks everything before as read, so it reads
+the newest message number and inserts the member in one statement, with `FOR KEY SHARE` on the
+conversation row. That waits for a send holding the row and then sees its number. Without it, someone
+joining during a send started with that message as unread.
 
 **Plain SQL (D15).** The statements that matter here, `SELECT … FOR UPDATE`, `FOR SHARE`,
 `UPDATE … RETURNING`, `INSERT … ON CONFLICT DO NOTHING` and keyset pagination, are all SQL that JPA
@@ -203,15 +212,24 @@ The client keeps, per open conversation, the last `change_seq` it applied.
 
 - **Gap:** an event arrives with `change_seq` higher than last + 1 → if the missing numbers haven't arrived within a short grace period (1 s), the client calls `GET /conversations/{id}/messages/changes?after=last` and applies the result. The grace period exists because events can overtake each other (they are sent on separate threads, and with two instances through Redis), and most gaps fill themselves.
 - **Duplicate or old:** `change_seq` ≤ last → ignored. This makes delivery "at least once" on the wire and "exactly once" on screen (PRD 5.2).
-- **What is shown is separate from the cursor.** Every message received, from any source, is shown at once in its newest known version (a copy with a lower `change_seq` never replaces one with a higher). Only the cursor waits for contiguous numbers. A catch-up result moves the cursor to the server's `lastChangeSeq`, not by counting rows: a message changed twice comes back once, so some change numbers have no row.
+- **What is shown is separate from the cursor.** Every message received, from any source, is shown at once in its newest known version (a copy with a lower `change_seq` never replaces one with a higher), if its page is loaded. A change to an older message waits for "load older": shown alone it would stand above a hole, and loading older messages would go on from there and skip everything in between. Only the cursor waits for contiguous numbers. A catch-up result moves the cursor to the server's `lastChangeSeq`, not by counting rows: a message changed twice comes back once, so some change numbers have no row.
 - **Reconnect (D18):** the client opens the WebSocket and fetches changes only after the server's `ready` frame. The server sends `ready` after it has registered the connection, so every event committed after the fetch's snapshot is delivered live. Fetching on the socket's "open" instead races: the handshake completes before registration, and an event committed in between would be missed both ways. Events arriving during the fetch are shown and kept until the cursor catches up.
 - **Consistent snapshots:** a history page and catch-up each read `last_change_seq` and the rows in one `REPEATABLE READ` transaction, so the cursor they return matches the rows exactly.
+- **No answer:** every request has a time limit (15 s, for an upload 120 s). A load or catch-up that got no answer is tried again after 5 s.
 - **Away too long:** more than 500 changes → the server says so, and the client reloads the latest page.
 - **Instance lost Redis:** when an instance's Redis subscription reconnects, it sends a `resync` frame to all its clients. They run the reconnect catch-up for their open conversation and refresh the sidebar, each after a random delay of up to 2 s, because a Redis restart tells every tab at the same moment. The frame is sent on every confirmed subscription, after subscribing, for the same reason as `ready` (D18).
 - **Redis down when an instance starts:** it starts anyway, serves requests, and keeps trying to subscribe every 2 s (D20).
 - **Publish failed:** the message is committed and confirmed anyway. Others pick it up at their next event (gap detected), reconnect or resync. A metric counts failed publishes.
 
 History pages use **keyset pagination**: `WHERE seq < :before ORDER BY seq DESC LIMIT 50`, never `OFFSET`. That stays fast however deep you scroll, and new messages arriving don't shift the pages.
+
+### Sending from the browser (PRD 5.2, 5.7)
+
+Each conversation has a queue in the browser. It sends one message at a time, in the order they were written; the next one leaves when the one before it is stored or has failed. The server numbers messages in the order they reach it, so sending everything typed offline at once would store it in any order.
+
+- Without an answer, the same message with the same client ID is sent again every 3 s, and at once when the connection is back.
+- One minute after it was written it shows as failed, whatever its request is doing, and the user decides.
+- The queues belong to the workspace page, so opening another conversation doesn't stop them. Closing the tab or leaving the workspace drops what wasn't sent yet.
 
 ### Frames and endpoint (step 3, D14)
 
@@ -289,7 +307,10 @@ Redis runs without persistence. A Redis restart loses only presence (rebuilt by 
 - **Download is a presigned GET URL**, valid for 5 minutes, issued only after a membership check. The browser fetches the file directly from the object store, through a path on the same site (the web Caddy routes `/files/*` to the store and keeps the `Host` header, so the signature still matches). The bucket is named `files`, so the public path is exactly the signed path and nothing has to be rewritten. `GET /api/attachments/{id}` checks membership and redirects to a fresh link, so `<img src>` works and no page holds a link that can expire.
 - **Row first, then the file, not in one transaction.** A crash in between leaves an unsent upload, which the clean-up removes. The other order would leave a file nothing knows about.
 - **Sending attaches the files in the send transaction.** If one can't be used, nothing is stored and no number is used.
+- **Archived channels** refuse uploads (409), as they refuse messages.
+- **Taking a file out of a message** gives the upload back at once: `DELETE /api/attachments/{id}`, only for the caller's own unsent upload (404 otherwise). Leaving the conversation with a message unsent does the same.
 - An upload is attached to a message when the message is sent. Uploads not attached within 1 hour, and files of deleted messages, are removed by a scheduled clean-up. It first marks them removed and commits, which stops them being sent or opened, and only then deletes files. Every step can be repeated.
+- **The clean-up runs every minute**, because files waiting for it still count against the workspace's storage. If the store refuses to delete a file, the clean-up logs that, goes on with the next one and tries again on the next run, so one bad file can't stop the rest. It stops only when the store doesn't answer at all.
 - **Object store: Garage**, self-hosted in Docker and used only through the AWS SDK's S3 client. The same code would work with AWS S3 by changing the endpoint and keys. Compared on 2026-12-24, on ARM, each with a 128 MB limit: Garage 2.6.0 idled at 7 MB and used about 10 MB while storing 60 files of 5 MB, 8 at a time. SeaweedFS 4.59 (`weed mini`) idled at 101 MB and was killed for lack of memory in the same test. MinIO's repository is archived and it publishes no images.
 - **200 MB per workspace** (PRD 3.8). The attachment row reserves the space before the file is stored, and an advisory lock per workspace makes simultaneous uploads take turns at that step, so together they can't go over. Files waiting for the clean-up still count.
 - **If the store is down,** only files stop working: uploads answer 503, and chat and readiness are unaffected.
@@ -305,7 +326,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 | Presence sweep | 15 s | `ZREM` result: only one instance wins each removal (§8) |
 | Demo activity (sample teammates reply and type) | 2 s | Due rows claimed with `SELECT … FOR UPDATE SKIP LOCKED`: each instance takes different rows, none is done twice |
 | Demo workspace clean-up (24 h) | 10 min | Same `SKIP LOCKED` claim per workspace |
-| Unattached-upload clean-up | 15 min | Same `SKIP LOCKED` claim |
+| File clean-up: unsent uploads, files of deleted messages | 1 min | Same `SKIP LOCKED` claim |
 
 `SKIP LOCKED` is new compared with project 1, which used an advisory lock so that only one instance did all the work. Here both instances share the work.
 
@@ -314,6 +335,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 ## 12. Security
 
 - **Sessions:** Spring Session JDBC, HttpOnly + Secure + SameSite cookie, CSRF on every REST write, session ID changed at sign-in, same response for unknown email and wrong password. All the same as project 1.
+- **Passwords:** BCrypt reads at most 72 bytes, so a longer password is refused (400). The check counts bytes, not letters: a Hindi letter is three.
 - **WebSocket handshake:** it is a normal HTTP request, so the session cookie authenticates it. Browsers don't apply CSRF tokens to WebSocket handshakes, and a malicious site *can* open a WebSocket to us with the user's cookie ("cross-site WebSocket hijacking"). So the server **accepts the handshake only when the `Origin` header is our own site**. A test proves a foreign origin is refused.
 - **Session end:** signing out publishes an event that closes that session's sockets on whichever instance holds them. Each instance also re-checks its connections' sessions every few minutes and closes any that have expired.
 - **Authorisation on every path:** history, catch-up, search, attachment links and live events all check current membership. Another workspace's or private channel's resources are 404 (PRD 5.4).
@@ -356,7 +378,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
   - slow-client disconnect
 - **Two-instance test:** two application contexts in one test, on different ports, sharing the same containers. A message sent through instance A arrives on a socket connected to instance B. The rate limit holds across both.
 - **Failure tests:** Redis stopped mid-test (sending still works, live push resumes later); instance stopped (client catches up on the other).
-- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect), which is where client-side bugs would hide.
+- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and component tests of the conversation screen.
 - Every guarantee in PRD 7 has its "break it" drill recorded in the study guide.
 
 ---
@@ -422,10 +444,11 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D22 | The server pings and clients answer, instead of a client timer; silent connections are closed on both sides | Approved (step 5; changes §8) |
 | D23 | Presence changes made by Lua scripts, not separate `ZADD`/`ZREM` calls (refines D7) | Approved (step 5) |
 | D24 | No membership cache for typing | Approved (step 5; changes §8) |
-| D25 | Files opened through a redirect from our API, on the site's own `/files/*` path | *Proposed* (step 6) |
-| D26 | Search covers one workspace at a time; pages continue from the last result's time and ID | *Proposed* (step 6) |
+| D25 | Files opened through a redirect from our API, on the site's own `/files/*` path | Approved (step 6) |
+| D26 | Search covers one workspace at a time; pages continue from the last result's time and ID | Approved (step 6) |
 | D27 | 200 MB of files per workspace, reserved under an advisory lock | Approved (step 6) |
 | D28 | A message needs text or a file | Approved (step 6; amends PRD 3.5) |
+| D29 | The sender can delete a message, and in a channel the workspace owner can too; both also in archived channels (§5) | Approved (2026-12-25; amends PRD 3.3 and 3.5) |
 
 ---
 

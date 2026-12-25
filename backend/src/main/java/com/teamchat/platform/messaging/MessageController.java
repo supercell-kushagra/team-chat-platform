@@ -6,6 +6,7 @@ import java.util.UUID;
 import com.teamchat.platform.attachment.api.MessageAttachments;
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
+import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
 import jakarta.validation.Valid;
@@ -35,7 +36,7 @@ class MessageController {
     private static final int MAX_TEXT = 4000;
 
     record SendRequest(@NotNull UUID clientMessageId,
-                       @NotNull @Size(max = MAX_TEXT) String body,
+                       @NotNull @Size(max = MAX_TEXT) @StorableText String body,
                        @Size(max = MessageAttachments.MAX_PER_MESSAGE) List<@NotNull UUID> attachmentIds) {
 
         /** Optional: absent means none. */
@@ -44,7 +45,7 @@ class MessageController {
         }
     }
 
-    record EditRequest(@NotNull @Size(max = MAX_TEXT) String body) {
+    record EditRequest(@NotNull @Size(max = MAX_TEXT) @StorableText String body) {
     }
 
     /** {@code lastChangeSeq}: the change number this page is up to date with; the client's catch-up cursor. */

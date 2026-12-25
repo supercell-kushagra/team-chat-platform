@@ -1,5 +1,6 @@
 package com.teamchat.platform.attachment;
 
+import static com.teamchat.platform.common.time.Timestamps.fromDb;
 import static com.teamchat.platform.common.time.Timestamps.toDb;
 
 import java.sql.ResultSet;
@@ -21,7 +22,7 @@ class AttachmentRepository {
                          String objectKey, String fileName, String contentType, long sizeBytes) {
     }
 
-    record RemovedFile(UUID id, String objectKey) {
+    record RemovedFile(UUID id, String objectKey, Instant removedAt) {
     }
 
     private static final String COLUMNS =
@@ -108,6 +109,15 @@ class AttachmentRepository {
                 .param("now", toDb(now)).param("m", messageId).update();
     }
 
+    /** Returns false if this is not an upload of theirs waiting to be sent. */
+    boolean markUnsentRemoved(UUID id, UUID uploaderId, Instant now) {
+        return jdbc.sql("""
+                UPDATE attachment SET removed_at = :now
+                WHERE id = :id AND uploader_id = :uploader AND message_id IS NULL AND removed_at IS NULL
+                """)
+                .param("now", toDb(now)).param("id", id).param("uploader", uploaderId).update() == 1;
+    }
+
     int markUnsentRemoved(Instant uploadedBefore, Instant now) {
         return jdbc.sql("""
                 UPDATE attachment SET removed_at = :now
@@ -116,17 +126,21 @@ class AttachmentRepository {
                 .param("now", toDb(now)).param("before", toDb(uploadedBefore)).update();
     }
 
-    /** Locks the rows until the transaction ends. Rows the other instance has locked are skipped. */
-    List<RemovedFile> claimRemoved(int limit) {
+    /**
+     * The next files to delete, oldest first, after the given one. Locks the rows until the transaction
+     * ends. Rows the other instance has locked are skipped.
+     */
+    List<RemovedFile> claimRemovedAfter(Instant removedAt, UUID id, int limit) {
         return jdbc.sql("""
-                SELECT id, object_key FROM attachment
-                WHERE removed_at IS NOT NULL
-                ORDER BY removed_at
+                SELECT id, object_key, removed_at FROM attachment
+                WHERE removed_at IS NOT NULL AND (removed_at, id) > (:removedAt, :id)
+                ORDER BY removed_at, id
                 LIMIT :limit
                 FOR UPDATE SKIP LOCKED
                 """)
-                .param("limit", limit)
-                .query((rs, n) -> new RemovedFile(rs.getObject("id", UUID.class), rs.getString("object_key")))
+                .param("removedAt", toDb(removedAt)).param("id", id).param("limit", limit)
+                .query((rs, n) -> new RemovedFile(rs.getObject("id", UUID.class), rs.getString("object_key"),
+                        fromDb(rs, "removed_at")))
                 .list();
     }
 

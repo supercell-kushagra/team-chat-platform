@@ -47,5 +47,5 @@ node infrastructure/failover-check.mjs
 
 ```bash
 cd backend && ./mvnw verify    # unit, integration (Testcontainers), real-server WebSocket and architecture tests
-cd frontend && npm test        # unit tests for the client's ordering, gap and catch-up rules
+cd frontend && npm test        # the client's ordering, sending and catch-up rules, and the conversation screen
 ```

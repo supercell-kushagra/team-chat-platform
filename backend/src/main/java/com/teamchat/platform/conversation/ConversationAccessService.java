@@ -3,7 +3,6 @@ package com.teamchat.platform.conversation;
 import java.util.List;
 import java.util.UUID;
 
-import com.teamchat.platform.common.web.ConflictException;
 import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.conversation.ConversationRepository.ConversationRow;
@@ -44,10 +43,6 @@ class ConversationAccessService implements ConversationAccess {
                 .orElseThrow(ConversationAccessService::notFound);
         if (!conversations.lockMembership(conversationId, userId)) {
             throw refusal(conversation, userId);
-        }
-        // Checked after membership, so a non-member can't learn that a private channel was archived.
-        if (conversation.archivedAt() != null) {
-            throw new ConflictException("This channel is archived and read-only");
         }
         return ref(conversation);
     }
@@ -99,7 +94,7 @@ class ConversationAccessService implements ConversationAccess {
     }
 
     static ConversationRef ref(ConversationRow row) {
-        return new ConversationRef(row.id(), row.workspaceId(), row.kind(), row.lastChangeSeq());
+        return new ConversationRef(row.id(), row.workspaceId(), row.kind(), row.archivedAt() != null, row.lastChangeSeq());
     }
 
     static NotFoundException notFound() {

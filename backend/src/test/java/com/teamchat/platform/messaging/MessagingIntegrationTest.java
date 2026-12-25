@@ -11,10 +11,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
 
 import com.teamchat.platform.TestApi;
@@ -30,6 +32,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Sending, numbering, de-duplication, history, edit and delete (PRD 3.5, 5.1-5.3; ARCHITECTURE §5). */
 @SpringBootTest
@@ -45,6 +48,9 @@ class MessagingIntegrationTest {
 
     @Autowired
     MessageService messages;
+
+    @Autowired
+    TransactionTemplate transaction;
 
     TestApi api;
     TestUser owner;
@@ -103,6 +109,18 @@ class MessagingIntegrationTest {
         assertThat(column("seq")).containsExactly(1L);
         // The retry used no number: the next message is 2.
         api.send(bob, general, UUID.randomUUID(), "next").andExpect(jsonPath("$.seq").value(2));
+    }
+
+    @Test
+    void aRetryStillFindsItsMessageAfterTheChannelWasArchived() throws Exception {
+        UUID random = api.createChannel(owner, workspaceId, "random", false);
+        UUID clientId = UUID.randomUUID();
+        UUID stored = TestApi.readId(api.send(owner, random, clientId, "the answer got lost"), "$.id");
+        api.post(owner, "/api/conversations/{c}/archive", null, random).andExpect(status().isOk());
+
+        api.send(owner, random, clientId, "the answer got lost")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(stored.toString()));
+        api.send(owner, random, UUID.randomUUID(), "a new one").andExpect(status().isConflict());
     }
 
     @Test
@@ -222,8 +240,10 @@ class MessagingIntegrationTest {
     @Test
     void aDeletedMessageLosesItsTextButKeepsItsPlace() throws Exception {
         UUID id = TestApi.readId(api.send(bob, general, UUID.randomUUID(), "oops, wrong channel"), "$.id");
+        TestUser carol = api.signUp("Carol");
+        api.join(owner, workspaceId, carol);
 
-        api.delete(owner, "/api/conversations/{c}/messages/{m}", general, id).andExpect(status().isForbidden());
+        api.delete(carol, "/api/conversations/{c}/messages/{m}", general, id).andExpect(status().isForbidden());
         api.delete(bob, "/api/conversations/{c}/messages/{m}", general, id).andExpect(status().isNoContent());
         api.delete(bob, "/api/conversations/{c}/messages/{m}", general, id).andExpect(status().isNoContent());
 
@@ -242,13 +262,89 @@ class MessagingIntegrationTest {
     }
 
     @Test
+    void theOwnerCanDeleteOthersMessagesInChannelsButNotInDirectMessages() throws Exception {
+        String url = "/api/conversations/{c}/messages/{m}";
+        UUID bobs = TestApi.readId(api.send(bob, general, UUID.randomUUID(), "hi"), "$.id");
+        api.delete(owner, url, general, bobs).andExpect(status().isNoContent());
+        api.get(bob, "/api/conversations/{c}/messages", general)
+                .andExpect(jsonPath("$.messages[0].deleted").value(true))
+                .andExpect(jsonPath("$.messages[0].senderId").value(bob.id().toString()));
+
+        UUID ashas = TestApi.readId(api.send(owner, general, UUID.randomUUID(), "hi"), "$.id");
+        api.delete(bob, url, general, ashas).andExpect(status().isForbidden());
+
+        UUID dm = TestApi.readId(api.post(owner, "/api/workspaces/{w}/dms", "{\"userId\": \"" + bob.id() + "\"}", workspaceId), "$.id");
+        UUID inDm = TestApi.readId(api.send(bob, dm, UUID.randomUUID(), "between us"), "$.id");
+        api.delete(owner, url, dm, inDm).andExpect(status().isForbidden());
+
+        // Being the owner opens no channel they are not in.
+        UUID secret = api.createChannel(owner, workspaceId, "secret", true);
+        api.post(owner, "/api/conversations/{c}/members", "{\"userId\": \"" + bob.id() + "\"}", secret).andExpect(status().isNoContent());
+        UUID inSecret = TestApi.readId(api.send(bob, secret, UUID.randomUUID(), "hi"), "$.id");
+        api.post(owner, "/api/conversations/{c}/leave", null, secret).andExpect(status().isNoContent());
+        api.delete(owner, url, secret, inSecret).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void inAnArchivedChannelMessagesCanStillBeDeletedButNotEdited() throws Exception {
+        UUID random = api.createChannel(owner, workspaceId, "random", false);
+        api.post(bob, "/api/conversations/{c}/join", null, random).andExpect(status().isOk());
+        UUID first = TestApi.readId(api.send(bob, random, UUID.randomUUID(), "one"), "$.id");
+        UUID second = TestApi.readId(api.send(bob, random, UUID.randomUUID(), "two"), "$.id");
+        api.post(owner, "/api/conversations/{c}/archive", null, random).andExpect(status().isOk());
+
+        String url = "/api/conversations/{c}/messages/{m}";
+        api.patch(bob, url, "{\"body\": \"changed\"}", random, first).andExpect(status().isConflict());
+        api.delete(bob, url, random, first).andExpect(status().isNoContent());
+        api.delete(owner, url, random, second).andExpect(status().isNoContent());
+        api.get(bob, "/api/conversations/{c}/messages", random)
+                .andExpect(jsonPath("$.messages[*].deleted", contains(true, true)));
+    }
+
+    @Test
+    void someoneJoiningWhileAMessageIsBeingSentStartsWithNothingUnread() throws Exception {
+        UUID random = api.createChannel(owner, workspaceId, "random", false);
+        CompletableFuture<Integer> join = transaction.execute(tx -> {
+            // Not committed until this block ends, so Bob joins in the middle of the send.
+            messages.send(random, owner.id(), UUID.randomUUID(), "almost sent", List.of());
+            var joining = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return api.post(bob, "/api/conversations/{c}/join", null, random).andReturn().getResponse().getStatus();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            awaitSomeoneWaitingForThisTransaction();
+            return joining;
+        });
+        assertThat(join.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+
+        api.get(bob, "/api/conversations/{c}/messages", random).andExpect(jsonPath("$.messages", hasSize(1)));
+        api.get(bob, "/api/workspaces/{w}/conversations", workspaceId)
+                .andExpect(jsonPath("$[?(@.id == '" + random + "')].unreadCount", contains(0)));
+    }
+
+    private void awaitSomeoneWaitingForThisTransaction() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!jdbc.sql("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY (pg_blocking_pids(pid)))")
+                .query(Boolean.class).single()) {
+            assertThat(System.nanoTime()).as("nobody is waiting for this transaction").isLessThan(deadline);
+            Thread.onSpinWait();
+        }
+    }
+
+    @Test
     void invalidMessagesAreRejected() throws Exception {
         api.send(owner, general, UUID.randomUUID(), "   ").andExpect(status().isBadRequest());
         api.send(owner, general, UUID.randomUUID(), "x".repeat(4001)).andExpect(status().isBadRequest());
         api.post(owner, "/api/conversations/{id}/messages", """
                 {"body": "no client id"}
                 """, general).andExpect(status().isBadRequest());
-        api.send(owner, general, UUID.randomUUID(), "x".repeat(4000)).andExpect(status().isCreated());
+        UUID longest = TestApi.readId(api.send(owner, general, UUID.randomUUID(), "x".repeat(4000)).andExpect(status().isCreated()), "$.id");
+
+        // PostgreSQL can't store this character.
+        api.send(owner, general, UUID.randomUUID(), "a\\u0000b").andExpect(status().isBadRequest());
+        api.patch(owner, "/api/conversations/{c}/messages/{m}", "{\"body\": \"a\\u0000b\"}", general, longest).andExpect(status().isBadRequest());
     }
 
     @Test

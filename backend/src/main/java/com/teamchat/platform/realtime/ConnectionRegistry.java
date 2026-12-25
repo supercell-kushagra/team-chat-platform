@@ -47,9 +47,18 @@ class ConnectionRegistry implements SmartLifecycle {
                 .register(meters);
     }
 
+    /**
+     * Fetching the user's set and adding to it is one step: compute() is atomic per key. As two steps,
+     * remove() could drop the set in between, because the user's last other tab had just closed, and
+     * this connection would be in a set nobody looks at: open, answering pings, and never sent an event.
+     */
     void add(Connection connection) {
         byId.put(connection.id(), connection);
-        byUser.computeIfAbsent(connection.userId(), id -> ConcurrentHashMap.newKeySet()).add(connection);
+        byUser.compute(connection.userId(), (id, set) -> {
+            Set<Connection> connections = set == null ? ConcurrentHashMap.newKeySet() : set;
+            connections.add(connection);
+            return connections;
+        });
     }
 
     void remove(String connectionId) {
@@ -57,7 +66,6 @@ class ConnectionRegistry implements SmartLifecycle {
         if (connection == null) {
             return;
         }
-        // compute() runs atomically per key, so a concurrent add() for the same user can't be lost.
         byUser.computeIfPresent(connection.userId(), (id, set) -> {
             set.remove(connection);
             return set.isEmpty() ? null : set;

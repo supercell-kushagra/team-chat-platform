@@ -94,6 +94,8 @@ class SearchIntegrationTest {
             api.get(owner, "/api/workspaces/" + workspaceId + "/" + url).andExpect(result ->
                     assertThat(result.getResponse().getStatus()).as(url).isEqualTo(400));
         }
+        // PostgreSQL can't store this character, or search for it.
+        api.get(owner, "/api/workspaces/{w}/search?q={q}", workspaceId, "a\0b").andExpect(status().isBadRequest());
     }
 
     @Test

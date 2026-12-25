@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
+import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 import com.teamchat.platform.workspace.WorkspaceRepository.MyWorkspaceRow;
 import com.teamchat.platform.workspace.WorkspaceService.MemberView;
@@ -30,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/workspaces")
 class WorkspaceController {
 
-    record CreateWorkspaceRequest(@NotBlank @Size(max = 80) String name) {
+    record CreateWorkspaceRequest(@NotBlank @Size(max = 80) @StorableText String name) {
     }
 
     record WorkspaceResponse(UUID id, String name, WorkspaceRole role, Instant createdAt) {

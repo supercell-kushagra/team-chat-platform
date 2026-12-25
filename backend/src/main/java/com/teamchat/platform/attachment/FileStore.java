@@ -17,6 +17,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
 import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.core.exception.SdkServiceException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -35,6 +36,11 @@ class FileStore {
     static class UnavailableException extends RuntimeException {
         UnavailableException(SdkException cause) {
             super("The file store is unavailable", cause);
+        }
+
+        /** It answered, with an error: another file may still work. Otherwise it could not be reached. */
+        boolean storeAnswered() {
+            return getCause() instanceof SdkServiceException;
         }
     }
 

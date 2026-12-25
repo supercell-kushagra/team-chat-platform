@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,6 +53,13 @@ class AttachmentController {
         URI siteOrigin = ServletUriComponentsBuilder.fromCurrentContextPath().build().toUri();
         return ResponseEntity.status(HttpStatus.FOUND)
                 .location(attachments.link(attachmentId, user.id(), siteOrigin)).build();
+    }
+
+    /** Takes back an upload that was not sent with a message. */
+    @DeleteMapping("/api/attachments/{attachmentId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void discard(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID attachmentId) {
+        attachments.discard(attachmentId, user.id());
     }
 
     @ExceptionHandler(AttachmentService.UnsupportedFileException.class)
