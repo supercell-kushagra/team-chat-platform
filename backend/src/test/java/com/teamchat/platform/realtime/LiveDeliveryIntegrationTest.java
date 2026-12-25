@@ -2,8 +2,14 @@ package com.teamchat.platform.realtime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -26,6 +32,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 
 /**
  * Live delivery over a real WebSocket on a real port (ARCHITECTURE §14; project 1's Bug 2 lesson:
@@ -33,7 +40,7 @@ import org.springframework.web.socket.CloseStatus;
  * application, so the session cookie it gets is valid for the socket too.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "chat.websocket.session-recheck=PT0.3S")
+        properties = {"chat.websocket.session-recheck=PT0.3S", "chat.websocket.send-time-limit=PT2S"})
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
 class LiveDeliveryIntegrationTest {
@@ -223,6 +230,55 @@ class LiveDeliveryIntegrationTest {
         api.post(bob, "/api/auth/logout", null).andExpect(status().isNoContent());
 
         assertThat(bobTab.awaitClose(5)).isEqualTo(SessionRecheck.SESSION_ENDED.getCode());
+    }
+
+    /** A tab on a connection that takes nothing any more: it connects, and never reads. */
+    private Socket connectWithoutReading(TestUser user) throws IOException {
+        int before = registry.size();
+        Socket socket = new Socket();
+        socket.setReceiveBufferSize(4096); // before connecting, or the system chooses a large one
+        socket.connect(new InetSocketAddress("localhost", port));
+        socket.getOutputStream().write("""
+                GET /ws?workspaceId=%s HTTP/1.1
+                Host: localhost:%d
+                Origin: http://localhost:%2$d
+                Cookie: SESSION=%s
+                Connection: Upgrade
+                Upgrade: websocket
+                Sec-WebSocket-Version: 13
+                Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==
+
+                """.formatted(workspaceId, port, user.session().getValue())
+                .replace("\n", "\r\n").getBytes(StandardCharsets.US_ASCII));
+        await().until(() -> registry.size() == before + 1);
+        return socket;
+    }
+
+    /** Something is being written to one of the tabs, and has been for a while. */
+    private boolean someoneIsStuck() {
+        return registry.all().stream().map(c -> (ConcurrentWebSocketSessionDecorator) c.session())
+                .anyMatch(session -> session.getTimeSinceSendStarted() > 100);
+    }
+
+    @Test
+    void aTabThatTakesNothingAnyMoreDelaysNobodyAndIsCutOff() throws Exception {
+        LiveClient ashaTab = connect(asha, workspaceId);
+        String frame = "{\"type\": \"test\", \"data\": \"" + "x".repeat(400_000) + "\"}";
+        try (Socket ignored = connectWithoutReading(bob)) {
+            // Bob comes first each time. At some point the buffers on the way to him are full.
+            for (int sent = 0; !someoneIsStuck(); sent++) {
+                assertThat(sent).as("frames sent without Bob getting stuck").isLessThan(100);
+                long start = System.nanoTime();
+                registry.deliver(workspaceId, List.of(bob.id(), asha.id()), frame);
+                ashaTab.next();
+                assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
+                Thread.sleep(150);
+            }
+            // Nothing more is sent to him, so it is the write itself that has to give up, after 2 seconds.
+            await().atMost(Duration.ofSeconds(5)).until(() -> registry.size() == 1);
+        }
+        registry.deliver(workspaceId, List.of(bob.id(), asha.id()), "{\"type\": \"test\"}");
+        ashaTab.next();
     }
 
     @Test

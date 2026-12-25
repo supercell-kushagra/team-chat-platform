@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
 
 import com.teamchat.platform.realtime.api.FrameTypes;
 
@@ -24,6 +25,11 @@ import org.springframework.web.socket.TextMessage;
  * The open connections on this instance, by user. Delivering an event means: for each recipient,
  * send the frame to their connections for that workspace. Users with no connection here are
  * skipped: the other instance receives the same event from Redis and serves them.
+ *
+ * <p>Nothing here waits for a client. Writing to a client that has stopped reading blocks as soon as the
+ * buffers on the way are full, so every write and every close has its own virtual thread, and the only
+ * one that waits is that client's own. Two frames to one client may therefore overtake each other, as
+ * events always could, and clients are ready for that (ARCHITECTURE §6).
  *
  * <p>On shutdown it closes every connection with 1012 ("service restart") before the web server
  * stops, so clients reconnect (to the other instance) and catch up.
@@ -106,18 +112,23 @@ class ConnectionRegistry implements SmartLifecycle {
     }
 
     private void send(Connection connection, TextMessage message) {
-        try {
-            connection.session().sendMessage(message);
-        } catch (IOException | RuntimeException e) {
-            // Includes the decorator's SessionLimitExceededException: the client is too slow, and the
-            // decorator has already closed it. Either way the client reconnects and catches up.
-            log.debug("Could not send to connection {}: {}", connection.id(), e.toString());
-            close(connection, CloseStatus.SERVER_ERROR);
-        }
+        Thread.startVirtualThread(() -> {
+            try {
+                connection.session().sendMessage(message);
+            } catch (IOException | RuntimeException e) {
+                // Gone, or too slow: LiveSocketHandler sets the limits. It reconnects and catches up.
+                log.debug("Could not send to connection {}: {}", connection.id(), e.toString());
+                close(connection, CloseStatus.SERVER_ERROR);
+            }
+        });
     }
 
     void close(Connection connection, CloseStatus status) {
-        remove(connection.id());
+        remove(connection.id()); // at once: it gets no more events
+        Thread.startVirtualThread(() -> closeSocket(connection, status));
+    }
+
+    private void closeSocket(Connection connection, CloseStatus status) {
         try {
             connection.session().close(status);
         } catch (IOException | RuntimeException e) {
@@ -130,12 +141,20 @@ class ConnectionRegistry implements SmartLifecycle {
         running = true;
     }
 
-    /** Runs before the web server's graceful shutdown (higher phases stop first). */
+    /**
+     * Runs before the web server's graceful shutdown (higher phases stop first), and returns when all
+     * clients have been told. One that doesn't take the message is given 50 ms by Tomcat, then cut off.
+     */
     @Override
     public void stop() {
         running = false;
         List<Connection> open = all();
-        open.forEach(c -> close(c, CloseStatus.SERVICE_RESTARTED));
+        try (var closing = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (Connection connection : open) {
+                remove(connection.id());
+                closing.execute(() -> closeSocket(connection, CloseStatus.SERVICE_RESTARTED));
+            }
+        }
         if (!open.isEmpty()) {
             log.info("Closed {} WebSocket connections for shutdown", open.size());
         }

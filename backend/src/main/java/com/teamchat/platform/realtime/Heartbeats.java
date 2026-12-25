@@ -42,14 +42,11 @@ class Heartbeats {
     void pingAll() {
         long cutoff = clock.millis() - onlineWindow.toMillis();
         for (Connection connection : registry.all()) {
-            // Each on its own thread: a socket that blocks must not hold up the others.
-            Thread.startVirtualThread(() -> {
-                if (connection.lastHeartbeat().get() < cutoff) {
-                    registry.close(connection, NO_HEARTBEAT);
-                } else {
-                    registry.ping(connection);
-                }
-            });
+            if (connection.lastHeartbeat().get() < cutoff) {
+                registry.close(connection, NO_HEARTBEAT);
+            } else {
+                registry.ping(connection);
+            }
         }
     }
 }

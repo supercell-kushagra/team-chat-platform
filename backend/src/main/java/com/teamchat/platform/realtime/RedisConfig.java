@@ -24,7 +24,7 @@ class RedisConfig {
         container.setConnectionFactory(connections);
         container.addMessageListener(subscriber, ChannelTopic.of(LiveEventEnvelope.CHANNEL));
         container.setRecoveryBackoff(new FixedBackOff(RETRY_DELAY.toMillis(), FixedBackOff.UNLIMITED_ATTEMPTS));
-        // One virtual thread per event, so a slow socket delays only its own event.
+        // One virtual thread per event, so the Redis client's own thread is free again at once.
         var executor = new SimpleAsyncTaskExecutor("live-events-");
         executor.setVirtualThreads(true);
         container.setTaskExecutor(executor);

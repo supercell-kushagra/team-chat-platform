@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import { ApiError } from '../api/client'
 import { chat, conversationLabel, type Conversation, type Member, type Message } from '../api/chat'
 import { Attachments } from './Attachments'
+import { MessageText } from './MessageText'
 
 type Props = { workspaceId: string; conversations: Conversation[]; members: Member[] }
 
@@ -78,7 +79,7 @@ export function SearchPanel({ workspaceId, conversations, members }: Props) {
                 <span>{names.get(m.senderId) ?? 'Former member'}</span>
                 <span>{new Date(m.createdAt).toLocaleString()}</span>
               </div>
-              <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>
+              <p className="whitespace-pre-wrap break-words text-sm"><MessageText text={m.body} /></p>
               <Attachments files={m.attachments ?? []} />
             </li>
           ))}

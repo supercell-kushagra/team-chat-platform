@@ -7,6 +7,7 @@ import type { LiveSocket } from '../realtime/liveSocket'
 import { Attachments } from './Attachments'
 import { ConversationSync, FETCH_AGAIN_MS, type SyncView } from './conversationSync'
 import { ACCEPTED_TYPES, fileSize, MAX_FILES, refusal } from './files'
+import { MessageText } from './MessageText'
 import type { Outbox, Pending } from './outbox'
 
 /** A file chosen for the message being written. It is uploaded at once; stored is set when that worked. */
@@ -383,9 +384,8 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
                     ) : m.deleted ? (
                       <p className="text-sm italic text-slate-400">message deleted</p>
                     ) : (
-                      // Rendered as text: React escapes it, so a message can never run script (PRD 3.5).
                       <p className="whitespace-pre-wrap break-words text-sm">
-                        {m.body}
+                        <MessageText text={m.body} />
                         {m.editedAt && <span className="ml-1 text-xs text-slate-400">(edited)</span>}
                       </p>
                     )}
@@ -396,7 +396,7 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
               {pending.map((p) => (
                 <li key={p.clientMessageId} className="opacity-70">
                   <span className="text-sm font-semibold">{user?.displayName}</span>
-                  <p className="whitespace-pre-wrap break-words text-sm">{p.body}</p>
+                  <p className="whitespace-pre-wrap break-words text-sm"><MessageText text={p.body} /></p>
                   <Attachments files={p.files} />
                   {p.state === 'failed' ? (
                     <p className="text-xs text-red-700">

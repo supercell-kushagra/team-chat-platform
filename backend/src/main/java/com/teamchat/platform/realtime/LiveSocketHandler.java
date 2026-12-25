@@ -2,6 +2,7 @@ package com.teamchat.platform.realtime;
 
 import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -10,12 +11,17 @@ import com.teamchat.platform.realtime.api.FrameTypes;
 import com.teamchat.platform.realtime.api.LiveEvents;
 import com.teamchat.platform.realtime.api.TypingAudience;
 
+import jakarta.websocket.Session;
+
+import org.apache.tomcat.websocket.Constants;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.adapter.NativeWebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
@@ -34,8 +40,10 @@ class LiveSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(LiveSocketHandler.class);
 
-    /** A send blocked longer than this, or more than this much waiting, closes the connection (ARCHITECTURE §6, slow clients). */
-    static final int SEND_TIME_LIMIT_MS = 10_000;
+    /**
+     * More than this waiting to be written closes the connection, and so does a write that takes longer
+     * than the send time limit (ARCHITECTURE §6, slow clients).
+     */
     static final int BUFFER_LIMIT_BYTES = 512 * 1024;
 
     /** Frames from the client are tiny (heartbeat, "typing"); a bigger one closes the connection. */
@@ -55,24 +63,31 @@ class LiveSocketHandler extends TextWebSocketHandler {
     private final LiveEvents live;
     private final JsonMapper json;
     private final Clock clock;
+    private final Duration sendTimeLimit;
 
     LiveSocketHandler(ConnectionRegistry registry, Presence presence, TypingAudience typingAudience,
-                      LiveEvents live, JsonMapper json, Clock clock) {
+                      LiveEvents live, JsonMapper json, Clock clock,
+                      @Value("${chat.websocket.send-time-limit:PT5S}") Duration sendTimeLimit) {
         this.registry = registry;
         this.presence = presence;
         this.typingAudience = typingAudience;
         this.live = live;
         this.json = json;
         this.clock = clock;
+        this.sendTimeLimit = sendTimeLimit;
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws IOException {
         session.setTextMessageSizeLimit(MAX_INCOMING_FRAME_BYTES);
         session.setBinaryMessageSizeLimit(MAX_INCOMING_FRAME_BYTES);
+        // The decorator below looks at the time only when the next frame comes. This ends the write itself,
+        // which Tomcat would otherwise let block for 20 seconds.
+        ((NativeWebSocketSession) session).getNativeSession(Session.class).getUserProperties()
+                .put(Constants.BLOCKING_SEND_TIMEOUT_PROPERTY, sendTimeLimit.toMillis());
         var attributes = session.getAttributes();
         Connection connection = new Connection(
-                new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_LIMIT_BYTES),
+                new ConcurrentWebSocketSessionDecorator(session, (int) sendTimeLimit.toMillis(), BUFFER_LIMIT_BYTES),
                 (UUID) attributes.get(HandshakeChecks.USER_ID),
                 (UUID) attributes.get(HandshakeChecks.WORKSPACE_ID),
                 (String) attributes.get(HandshakeChecks.HTTP_SESSION_ID),

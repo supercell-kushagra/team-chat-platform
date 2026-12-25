@@ -169,6 +169,25 @@ describe('ConversationView', () => {
     expect(screen.queryByText('Too many requests. Try again in 3 s')).toBeNull()
   })
 
+  it('makes addresses clickable and leaves everything else text, stored or still sending', async () => {
+    const body = '<img src=x onerror=alert(1)> is on https://chat.example/a.'
+    vi.spyOn(chat, 'history').mockResolvedValue({ messages: [mine, message(2, 'bob', body)], hasMore: false, lastChangeSeq: 2 })
+    const outbox = new Outbox(() => new Promise(() => {}))
+    outbox.add('https://sending.example', [])
+    await open({}, { outbox })
+
+    const [stored, sending] = screen.getAllByRole<HTMLAnchorElement>('link')
+    expect(stored.closest('p')!.textContent).toBe(body)
+    expect(document.querySelector('img')).toBeNull()
+    expect(stored.href).toBe('https://chat.example/a')
+    expect(sending.href).toBe('https://sending.example/')
+    for (const link of [stored, sending]) {
+      expect(link.target).toBe('_blank')
+      expect(link.rel).toBe('noopener noreferrer')
+      expect(link.dir).toBe('ltr') // so that nothing in the message can turn the address around
+    }
+  })
+
   it.each([
     ['a member, in a channel', {}, false, ['Edit', 'Delete'], []],
     ['the owner, in a channel', {}, true, ['Edit', 'Delete'], ['Delete']],

@@ -252,7 +252,14 @@ Live events are sent after commit on virtual threads, not on the request thread,
 
 ### Slow clients
 
-Each connection is wrapped in Spring's `ConcurrentWebSocketSessionDecorator` with a send-time limit and a buffer limit. A client too slow to keep up is disconnected instead of slowing the instance. It reconnects and catches up like anyone else.
+A client that stops reading, for example on a laptop that has just gone to sleep, first fills the network buffers. From then on a write to it blocks. Nobody else may notice:
+
+- **Nothing waits for a client.** Every frame and every close has its own virtual thread, so an event reaches each of its recipients independently. Spring's `ConcurrentWebSocketSessionDecorator` lets one thread at a time write to a connection; the others leave their frames in its buffer and are done. Frames can overtake each other, as events always could. Change numbers put messages right, and read positions only ever move forward.
+- **Two limits:** a write that takes longer than 5 s, or more than 512 KB waiting, ends the connection. The client reconnects and catches up like anyone else. The 5 s are set on Tomcat's session too, because the decorator looks at the time only when the next frame comes, and Tomcat alone would wait 20 s.
+
+Measured on the developer's laptop with one instance, the longest a healthy client had to wait for a frame: about 20 s with one stuck client before this design (step 3 sent to one recipient after another), and 30 ms with it; 137 ms with 200 stuck clients.
+
+**Known limit:** on Java 21 a blocked write also holds one of the JVM's at most 256 carrier threads. When more clients than that get stuck within the same 5 s on one instance, everyone waits until the limit has cut them off (measured with 300: 5 s). Java 24 removed the cause (JEP 491).
 
 ### Two instances and failover (PRD 5.6)
 
@@ -339,7 +346,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 - **WebSocket handshake:** it is a normal HTTP request, so the session cookie authenticates it. Browsers don't apply CSRF tokens to WebSocket handshakes, and a malicious site *can* open a WebSocket to us with the user's cookie ("cross-site WebSocket hijacking"). So the server **accepts the handshake only when the `Origin` header is our own site**. A test proves a foreign origin is refused.
 - **Session end:** signing out publishes an event that closes that session's sockets on whichever instance holds them. Each instance also re-checks its connections' sessions every few minutes and closes any that have expired.
 - **Authorisation on every path:** history, catch-up, search, attachment links and live events all check current membership. Another workspace's or private channel's resources are 404 (PRD 5.4).
-- **Message text is never HTML:** React renders text, and links are built from detected URLs with `rel="noopener noreferrer"`. No `dangerouslySetInnerHTML`.
+- **Message text is never HTML:** React renders text, and links are built from detected URLs with `rel="noopener noreferrer"`. No `dangerouslySetInnerHTML`. Only `http://` and `https://` addresses become links. One with a user name in it stays text, because `https://bank.example@evil.example` opens the second site. A link is always drawn left to right, on its own: otherwise an invisible character earlier in the message could turn it around, so that it reads as another site.
 - **Uploads:** size and real type are checked server-side, files are served with their checked content type, and `Content-Disposition: attachment` is used for PDFs. The web Caddy adds `nosniff` and a sandboxing `Content-Security-Policy` to `/files/*`, passes on only GET, and strips our session cookie before the request reaches the store.
 - **Secrets:** server environment and GitHub secrets only, as in project 1.
 
@@ -378,7 +385,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
   - slow-client disconnect
 - **Two-instance test:** two application contexts in one test, on different ports, sharing the same containers. A message sent through instance A arrives on a socket connected to instance B. The rate limit holds across both.
 - **Failure tests:** Redis stopped mid-test (sending still works, live push resumes later); instance stopped (client catches up on the other).
-- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and component tests of the conversation screen.
+- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and for finding links; component tests of the conversation screen.
 - Every guarantee in PRD 7 has its "break it" drill recorded in the study guide.
 
 ---
@@ -449,6 +456,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D27 | 200 MB of files per workspace, reserved under an advisory lock | Approved (step 6) |
 | D28 | A message needs text or a file | Approved (step 6; amends PRD 3.5) |
 | D29 | The sender can delete a message, and in a channel the workspace owner can too; both also in archived channels (§5) | Approved (2026-12-25; amends PRD 3.3 and 3.5) |
+| D30 | A virtual thread for every frame and close, and limits of 5 s per write and 512 KB waiting (§6, slow clients) | Approved (2026-12-26) |
 
 ---
 
