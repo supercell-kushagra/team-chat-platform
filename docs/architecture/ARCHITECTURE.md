@@ -358,17 +358,19 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 
 ## 13. Observability and load testing
 
-- **Metrics:** Micrometer with a Prometheus endpoint on a separate management port that is only reachable inside the project's Docker network. Custom metrics:
+- **Metrics:** Micrometer with a Prometheus endpoint on a management port (8081) that is only reachable inside the project's Docker network. Custom metrics:
   - `chat_ws_connections` (per instance)
-  - `chat_messages_sent_total`
-  - `chat_delivery_latency_seconds` (time from commit to frame sent, measured on the receiving instance)
+  - `chat_messages_sent_total` (counted after the commit; a retry of a stored message doesn't count)
+  - `chat_delivery_latency_seconds` (time from commit to frame written, measured on the receiving instance; `origin` says whether the event came from this instance or the other)
   - `chat_redis_publish_failures_total`
   - `chat_rate_limited_total` (by action)
   - `chat_ratelimit_fallback_total`
-  - `chat_ws_reconnects_total`
+  - `chat_ws_reconnects_total` (the client says so when it connects)
   - plus Spring's own HTTP, database-pool and JVM metrics.
-- **Prometheus** (7-day retention) and **Grafana** with the dashboard stored as a file in the repository. Grafana is not public. It's reached through an SSH tunnel, and screenshots go in the README.
-- **Logs:** one line per request and per connection event, with request or connection ID and user ID. Never message text.
+- **Delivery time** compares two clock readings: the event carries the time of its commit, and the instance that writes the frame looks at its own clock. That is only right because both instances run on one machine. On two machines the difference between their clocks would be part of the result.
+- **Readiness is offered on the main port too**, at the address it always had. A load balancer must ask the port that serves the users, since that one can be stuck while the management port still answers.
+- **Prometheus** (every 5 s, kept for 7 days or 512 MB) and **Grafana** with the dashboard stored as a file in the repository (`infrastructure/grafana`). Grafana is not public. It's reached through an SSH tunnel, has no accounts, and only shows. Both may use one CPU core at most, so watching can't slow the chat down. A test reads the dashboard file and checks that every metric in it exists.
+- **Logs:** one line per request (method, path, status, time, user ID) and one per connection opened or closed. Each request gets an ID, which stands in every line logged for it and goes back in `X-Request-Id`. Never message text, search words or anything else after the `?`. Docker keeps 50 MB per container.
 - **Load test (k6):** scripts live in the repository and run from the developer's laptop against the real server. Results are written into the handbook with the exact setup, so every resume number comes from there (PRD 6.4).
 
 ---
@@ -404,14 +406,14 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
 
 - Same server as project 1, own directory `/srv/team-chat`, own Docker network, own PostgreSQL container. Only the edge Caddy publishes ports.
 - The edge Caddyfile (kept in project 1's repository) gets a block for `chat.kushagrarawat.dev`. DNS needs one `A` record for `chat` (done by the developer at Porkbun).
-- Memory limits (about 2.3 GB in total; 6.2 GB was free on 2026-12-23):
+- Memory limits (about 2.4 GB in total; 6.2 GB was free on 2026-12-23):
 
   | Container | Limit |
   |---|---|
   | app-1, app-2 | 640 MB each |
   | PostgreSQL | 384 MB |
   | Prometheus | 256 MB |
-  | Grafana | 192 MB |
+  | Grafana | 256 MB |
   | Redis | 128 MB |
   | object store | 128 MB |
   | web | 64 MB |
@@ -465,6 +467,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D32 | Demo limits as in §19 | Approved (2026-12-26) |
 | D33 | Below 768 px the list of conversations covers the chat, opened by a button. What arrives behind it stays unread | Approved (2026-12-26) |
 | D34 | 20 new channels per hour and user (§9) | Approved (2026-12-26) |
+| D35 | Grafana 12.4, not 13: with 192 MB, version 13 never finished starting and used all cores (measured) | 2026-12-26 |
 
 ---
 

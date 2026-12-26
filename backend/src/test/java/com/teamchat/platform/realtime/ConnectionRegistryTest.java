@@ -67,13 +67,13 @@ class ConnectionRegistryTest {
             while (closed.get() < round) {
                 Thread.onSpinWait();
             }
-            registry.deliver(workspace, List.of(user), "{}");
+            registry.deliver(workspace, List.of(user), "{}", () -> { });
             registry.remove("new");
         }
         closer.join();
 
         await("the open tab got the event in every round").untilAtomic(received, equalTo(ROUNDS));
-        registry.deliver(workspace, List.of(user), "{}");
+        registry.deliver(workspace, List.of(user), "{}", () -> { });
         Thread.sleep(100);
         assertThat(received.get()).as("nothing is sent to closed tabs").isEqualTo(ROUNDS);
     }
@@ -93,7 +93,7 @@ class ConnectionRegistryTest {
         registry.add(tab("open", received));
         try {
             assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
-                registry.deliver(workspace, List.of(other, user), "{}");
+                registry.deliver(workspace, List.of(other, user), "{}", () -> { });
                 registry.resyncAll();
                 registry.all().forEach(registry::ping);
                 registry.close(blockedTab, CloseStatus.NORMAL);

@@ -269,7 +269,7 @@ class LiveDeliveryIntegrationTest {
             for (int sent = 0; !someoneIsStuck(); sent++) {
                 assertThat(sent).as("frames sent without Bob getting stuck").isLessThan(100);
                 long start = System.nanoTime();
-                registry.deliver(workspaceId, List.of(bob.id(), asha.id()), frame);
+                registry.deliver(workspaceId, List.of(bob.id(), asha.id()), frame, () -> { });
                 ashaTab.next();
                 assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
                 Thread.sleep(150);
@@ -277,7 +277,7 @@ class LiveDeliveryIntegrationTest {
             // Nothing more is sent to him, so it is the write itself that has to give up, after 2 seconds.
             await().atMost(Duration.ofSeconds(5)).until(() -> registry.size() == 1);
         }
-        registry.deliver(workspaceId, List.of(bob.id(), asha.id()), "{\"type\": \"test\"}");
+        registry.deliver(workspaceId, List.of(bob.id(), asha.id()), "{\"type\": \"test\"}", () -> { });
         ashaTab.next();
     }
 

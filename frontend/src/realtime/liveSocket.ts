@@ -64,6 +64,8 @@ export class LiveSocket {
   private watchdog: ReturnType<typeof setTimeout> | null = null
   private lastTyping = { conversationId: '', at: 0 }
   private stopped = false
+  /** Whether there was a connection before, so that the next one is a reconnect. */
+  private wasLive = false
   private readonly listeners = new Set<(event: LiveEvent) => void>()
   private readonly workspaceId: string
   private readonly options: Options
@@ -85,7 +87,9 @@ export class LiveSocket {
     if (this.socket) return
     this.setStatus(this.attempt === 0 ? 'connecting' : 'offline')
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const socket = new WebSocket(`${scheme}://${window.location.host}/ws?workspaceId=${encodeURIComponent(this.workspaceId)}`)
+    // Only counted by the server, to see when many clients lose their connection.
+    const reconnect = this.wasLive ? '&reconnect=true' : ''
+    const socket = new WebSocket(`${scheme}://${window.location.host}/ws?workspaceId=${encodeURIComponent(this.workspaceId)}${reconnect}`)
     this.socket = socket
     let becameReady = false
 
@@ -99,6 +103,7 @@ export class LiveSocket {
       if (frame.type === 'ready') {
         becameReady = true
         this.attempt = 0
+        this.wasLive = true
         this.setStatus('live')
         this.watch(socket)
         this.emit({ kind: 'ready' })
@@ -180,6 +185,7 @@ export class LiveSocket {
 
   close() {
     this.stopped = true
+    this.wasLive = false
     if (this.timer) clearTimeout(this.timer)
     if (this.resyncTimer) clearTimeout(this.resyncTimer)
     this.resyncTimer = null

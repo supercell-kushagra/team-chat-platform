@@ -8,7 +8,7 @@ How Team Chat is built, deployed, checked and rolled back. Background: sections 
 | Where | What | Managed by |
 |---|---|---|
 | `/srv/edge` on the server | Shared Caddy (ports 80/443, HTTPS certificates), one block per project | By hand; its files live in the marketplace project's repository |
-| `/srv/team-chat` | `compose.yaml`, `deploy.sh`, `.env` (secrets), `release.env` (current version) | Deploy job (except `.env`) |
+| `/srv/team-chat` | `compose.yaml`, `deploy.sh`, `grafana/` (dashboard), `.env` (secrets), `release.env` (current version) | Deploy job (except `.env`) |
 | GitHub Container Registry | `team-chat-backend` and `team-chat-web`, tagged with the Git commit SHA | `images` CI job |
 
 ## One-time setup
@@ -121,7 +121,7 @@ Push to `main`. CI runs the tests, then:
 
 1. `images` builds both images on an ARM runner, starts the whole stack from them with the production
    compose file (`startup-check.sh`), and pushes them only if it answers.
-2. `deploy` copies `compose.prod.yaml` and `deploy.sh` to the server and runs `deploy.sh <commit-sha>`.
+2. `deploy` copies `compose.prod.yaml`, the dashboard and `deploy.sh` to the server and runs `deploy.sh <commit-sha>`.
    That replaces `app-1`, waits until it is healthy, then replaces `app-2`, then the web container. If
    `app-1` doesn't become healthy it stops there, and `app-2` keeps serving the old version.
 3. It checks `https://CHAT_DOMAIN/actuator/health/readiness`.
@@ -143,6 +143,18 @@ cat release.env            # the last version deployed successfully
 docker stats --no-stream
 docker compose --env-file .env --env-file release.env exec files /garage bucket info files   # attachments: count and size
 ```
+
+## Dashboard
+
+Grafana is reachable only from the server itself. Open a tunnel on your computer, then
+<http://localhost:13000>:
+
+```bash
+ssh -N -L 13000:127.0.0.1:13000 deploy@SERVER_IP
+```
+
+To find everything about one request, take its `X-Request-Id` from the browser's network tab and search
+both logs: `dc logs app-1 app-2 | grep THE_ID`.
 
 ## Rollback
 

@@ -1,9 +1,15 @@
 # Production stack: two app instances behind the web container's Caddy (ARCHITECTURE §15). Secrets come
 # from .env next to this file on the server (never in Git); IMAGE_TAG from deploy.sh.
 #
-# Nothing here publishes a host port: Docker's port publishing bypasses the server firewall (ufw).
-# Only the web container joins the shared "edge" network, where the edge Caddy (HTTPS) reaches it.
+# Nothing here publishes a port to the outside: Docker's port publishing bypasses the server firewall
+# (ufw). Only the web container joins the shared "edge" network, where the edge Caddy (HTTPS) reaches it.
+# Grafana's port is open on the server itself only, for an SSH tunnel.
 name: team-chat
+
+# Docker keeps logs without any limit unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
 
 x-app: &app
   image: ghcr.io/supercell-kushagra/team-chat-backend:${IMAGE_TAG:?set IMAGE_TAG}
@@ -35,6 +41,7 @@ x-app: &app
   # Longer than Spring's 30 s limit for finishing requests, so Docker doesn't kill it half way.
   stop_grace_period: 40s
   mem_limit: 640m
+  logging: *logging
   networks: [internal]
 
 services:
@@ -53,6 +60,7 @@ services:
       timeout: 3s
       retries: 20
     mem_limit: 384m
+    logging: *logging
     networks: [internal]
 
   redis:
@@ -66,6 +74,7 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: 128m
+    logging: *logging
     networks: [internal]
 
   files:
@@ -92,16 +101,64 @@ services:
       timeout: 5s
       retries: 6
     mem_limit: 128m
+    logging: *logging
     networks: [internal]
 
   app-1: *app
   app-2: *app
+
+  # Asks both instances for their metrics and keeps them for a week (ARCHITECTURE §13).
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=512MB
+    configs:
+      - source: prometheus
+        target: /etc/prometheus/prometheus.yml
+    volumes:
+      - prometheus-data:/prometheus
+    mem_limit: 256m
+    cpus: 1
+    logging: *logging
+    networks: [internal]
+
+  # The dashboard. Everything it shows comes from files, so it needs no volume, no accounts and no sign-in:
+  # whoever reaches it can only look. To open it: ssh -L 13000:127.0.0.1:13000 deploy@SERVER_IP
+  grafana:
+    # Not version 13: with less than about 300 MB it never finishes starting, on all cores.
+    image: grafana/grafana:12.4.18
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      # Otherwise there would be an admin with the password "admin".
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/team-chat.json
+      # It would download plugins and report home at every start.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    volumes:
+      - ./grafana:/etc/grafana/provisioning:ro
+    ports: ["127.0.0.1:13000:3000"]
+    mem_limit: 256m
+    cpus: 1 # looking at the chat must never slow it down
+    logging: *logging
+    networks: [internal]
 
   web:
     image: ghcr.io/supercell-kushagra/team-chat-web:${IMAGE_TAG}
     restart: unless-stopped
     depends_on: [app-1, app-2]
     mem_limit: 64m
+    logging: *logging
     networks:
       internal:
       edge:
@@ -111,8 +168,8 @@ services:
 volumes:
   postgres-data:
   files-data:
+  prometheus-data:
 
-# Inside this file, so that a deploy has no other file to copy.
 configs:
   garage:
     content: |
@@ -124,6 +181,19 @@ configs:
       [s3_api]
       s3_region = "garage"
       api_bind_addr = "0.0.0.0:3900"
+  prometheus:
+    content: |
+      global:
+        scrape_interval: 5s
+      scrape_configs:
+        - job_name: chat
+          metrics_path: /actuator/prometheus
+          static_configs:
+            - targets: [app-1:8081, app-2:8081]
+          relabel_configs: # "app-1" instead of "app-1:8081"
+            - source_labels: [__address__]
+              regex: "(.*):.*"
+              target_label: instance
 
 networks:
   internal: {}

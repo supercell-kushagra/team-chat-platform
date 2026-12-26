@@ -128,9 +128,10 @@ jobs:
           chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
-      - name: Upload compose file and deploy script
+      - name: Upload compose file, dashboard and deploy script
         run: |
           scp infrastructure/compose.prod.yaml "$TARGET:$APP_DIR/compose.yaml"
+          scp -r infrastructure/grafana "$TARGET:$APP_DIR/"
           scp infrastructure/deploy.sh "$TARGET:$APP_DIR/deploy.sh"
       - name: Pull images and replace the instances one at a time
         # The job's short-lived GITHUB_TOKEN lets the server pull the private images; it is removed again afterwards.

@@ -62,15 +62,25 @@ server:
         same-site: lax
         secure: ${SESSION_COOKIE_SECURE:false}
 
+logging:
+  pattern:
+    # The request's ID, in every line logged while it is handled (RequestLogFilter).
+    correlation: "[%X{requestId:--}] "
+
 management:
+  server:
+    # Not published by any container, and not known to Caddy: metrics stay inside the internal network.
+    port: 8081
   endpoints:
     web:
       exposure:
         include: health,info,prometheus
   endpoint:
     health:
-      # Load balancers and deploys must use /actuator/health/readiness. The plain /actuator/health also
-      # includes Redis, which may be down while the app still works: using it would take both
-      # instances out of service over a Redis outage.
+      # Load balancers and deploys must use readiness. The plain /actuator/health also includes Redis,
+      # which may be down while the app still works: using it would take both instances out of service
+      # over a Redis outage.
       probes:
         enabled: true
+        # /readyz and /livez on the main port as well (HealthPathConfig).
+        add-additional-paths: true

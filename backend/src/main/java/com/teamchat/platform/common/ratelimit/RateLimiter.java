@@ -2,7 +2,9 @@ package com.teamchat.platform.common.ratelimit;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -56,7 +58,7 @@ public class RateLimiter {
 
     private final StringRedisTemplate redis;
     private final LocalBuckets fallback;
-    private final MeterRegistry meters;
+    private final Map<RateLimit, Counter> refusals = new EnumMap<>(RateLimit.class);
     private final Counter fallbacks;
     private final boolean enabled;
 
@@ -64,11 +66,17 @@ public class RateLimiter {
                 @Value("${chat.rate-limit.enabled:true}") boolean enabled) {
         this.redis = redis;
         this.fallback = new LocalBuckets(clock);
-        this.meters = meters;
         this.enabled = enabled;
         this.fallbacks = Counter.builder("chat.ratelimit.fallback")
                 .description("Rate-limit checks made in memory because Redis was unavailable")
                 .register(meters);
+        // All of them from the start: Prometheus can't see an increase from "not there" to 1.
+        for (RateLimit limit : RateLimit.values()) {
+            refusals.put(limit, Counter.builder("chat.rate.limited")
+                    .description("Requests refused because of a rate limit")
+                    .tag("action", limit.tag())
+                    .register(meters));
+        }
     }
 
     /**
@@ -82,7 +90,7 @@ public class RateLimiter {
         }
         long wait = take(limit, "ratelimit:" + limit.tag() + ":" + subject);
         if (wait > 0) {
-            meters.counter("chat.rate.limited", "action", limit.tag()).increment();
+            refusals.get(limit).increment();
             throw new RateLimitExceededException(Duration.ofMillis(wait));
         }
     }

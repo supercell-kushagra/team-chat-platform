@@ -1,7 +1,10 @@
 package com.teamchat.platform.common.security;
 
+import com.teamchat.platform.common.web.RequestLogFilter;
+
 import jakarta.servlet.DispatcherType;
 
+import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -17,6 +20,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.context.SecurityContextRepository;
 
 /**
@@ -48,12 +52,16 @@ public class SecurityConfig {
                 .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/csrf").permitAll()
                 // Both sign the visitor in, as a demo account.
                 .requestMatchers(HttpMethod.POST, "/api/demo", "/api/demo/join").permitAll()
-                .requestMatchers("/actuator/health/**").permitAll()
+                .requestMatchers("/actuator/health/readiness", "/readyz").permitAll()
+                // Matches only on the management port, which nothing outside the server's internal network
+                // reaches (ARCHITECTURE §13).
+                .requestMatchers(EndpointRequest.toAnyEndpoint()).permitAll()
                 .requestMatchers("/api/**").authenticated()
                 // The WebSocket handshake is a GET carrying the session cookie. Its origin and
                 // workspace membership are checked by the realtime module (WebSocketConfig).
                 .requestMatchers("/ws").authenticated()
                 .anyRequest().denyAll())
+            .addFilterAfter(new RequestLogFilter(), SecurityContextHolderFilter.class)
             .csrf(csrf -> csrf.spa())
             .securityContext(context -> context.securityContextRepository(securityContextRepository()))
             .exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))

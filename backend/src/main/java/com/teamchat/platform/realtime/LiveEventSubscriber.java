@@ -27,18 +27,21 @@ class LiveEventSubscriber implements MessageListener, SubscriptionListener {
 
     private final ConnectionRegistry registry;
     private final Presence presence;
+    private final DeliveryTimes times;
     private final JsonMapper json;
 
-    LiveEventSubscriber(ConnectionRegistry registry, Presence presence, JsonMapper json) {
+    LiveEventSubscriber(ConnectionRegistry registry, Presence presence, DeliveryTimes times, JsonMapper json) {
         this.registry = registry;
         this.presence = presence;
+        this.times = times;
         this.json = json;
     }
 
     @Override
     public void onMessage(Message message, byte[] pattern) {
         LiveEventEnvelope event = json.readValue(message.getBody(), LiveEventEnvelope.class);
-        registry.deliver(event.workspaceId(), event.recipients(), event.frame());
+        registry.deliver(event.workspaceId(), event.recipients(), event.frame(),
+                () -> times.delivered(event.commit()));
     }
 
     /**

@@ -40,12 +40,14 @@ class AfterCommitLiveEvents implements LiveEvents, SmartLifecycle {
 
     private final StringRedisTemplate redis;
     private final JsonMapper json;
+    private final DeliveryTimes times;
     private final Counter failures;
     private volatile ExecutorService publishers;
 
-    AfterCommitLiveEvents(StringRedisTemplate redis, JsonMapper json, MeterRegistry meters) {
+    AfterCommitLiveEvents(StringRedisTemplate redis, JsonMapper json, DeliveryTimes times, MeterRegistry meters) {
         this.redis = redis;
         this.json = json;
+        this.times = times;
         this.failures = Counter.builder("chat.redis.publish.failures")
                 .description("Live events that could not be published to Redis")
                 .register(meters);
@@ -53,29 +55,29 @@ class AfterCommitLiveEvents implements LiveEvents, SmartLifecycle {
 
     @Override
     public void publishAfterCommit(UUID workspaceId, Collection<UUID> recipients, String type, Object data) {
-        Map<String, Object> frame = new LinkedHashMap<>();
-        frame.put("type", type);
-        frame.put("data", data);
+        Map<String, Object> content = new LinkedHashMap<>();
+        content.put("type", type);
+        content.put("data", data);
         // Serialised now, while the data is known to be what the transaction wrote.
-        String event = json.writeValueAsString(
-                new LiveEventEnvelope(workspaceId, List.copyOf(recipients), json.writeValueAsString(frame)));
+        String frame = json.writeValueAsString(content);
+        List<UUID> to = List.copyOf(recipients);
 
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    publishInBackground(event);
+                    publishInBackground(new LiveEventEnvelope(workspaceId, to, frame, times.committedNow()));
                 }
             });
         } else {
-            publishInBackground(event);
+            publishInBackground(new LiveEventEnvelope(workspaceId, to, frame, null));
         }
     }
 
-    private void publishInBackground(String event) {
+    private void publishInBackground(LiveEventEnvelope event) {
         publishers.execute(() -> {
             try {
-                redis.convertAndSend(LiveEventEnvelope.CHANNEL, event);
+                redis.convertAndSend(LiveEventEnvelope.CHANNEL, json.writeValueAsString(event));
             } catch (RuntimeException e) {
                 failures.increment();
                 // One line per lost hint, no stack trace: an outage would otherwise flood the log.

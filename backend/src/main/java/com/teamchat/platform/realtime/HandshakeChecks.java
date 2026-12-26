@@ -25,7 +25,8 @@ import org.springframework.web.util.UriComponentsBuilder;
  *   <li>a valid workspace ID, else 400;</li>
  *   <li>the user is a member of it, else 404, as for every other request into a workspace.</li>
  * </ul>
- * It also records who the connection belongs to, and which sign-in session opened it.
+ * It also records who the connection belongs to, which sign-in session opened it, and whether the client
+ * says ({@code &reconnect=true}) that it had one before and lost it. That is only counted.
  */
 @Component
 class HandshakeChecks implements HandshakeInterceptor {
@@ -33,6 +34,7 @@ class HandshakeChecks implements HandshakeInterceptor {
     static final String USER_ID = "chat.userId";
     static final String WORKSPACE_ID = "chat.workspaceId";
     static final String HTTP_SESSION_ID = "chat.httpSessionId";
+    static final String RECONNECT = "chat.reconnect";
 
     private final ConnectionGate gate;
 
@@ -62,6 +64,7 @@ class HandshakeChecks implements HandshakeInterceptor {
         attributes.put(USER_ID, user.id());
         attributes.put(WORKSPACE_ID, workspaceId);
         attributes.put(HTTP_SESSION_ID, session.getId());
+        attributes.put(RECONNECT, "true".equals(queryParameter(request, "reconnect")));
         return true;
     }
 
@@ -71,12 +74,16 @@ class HandshakeChecks implements HandshakeInterceptor {
     }
 
     private static UUID parseWorkspaceId(ServerHttpRequest request) {
-        String raw = UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams().getFirst("workspaceId");
+        String raw = queryParameter(request, "workspaceId");
         try {
             return raw == null ? null : UUID.fromString(raw);
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    private static String queryParameter(ServerHttpRequest request, String name) {
+        return UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams().getFirst(name);
     }
 
     private static boolean refuse(ServerHttpResponse response, HttpStatus status) {

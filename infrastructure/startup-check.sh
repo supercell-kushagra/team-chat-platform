@@ -20,6 +20,8 @@ services:
   app-2: { restart: "no" }
   web:
     ports: ["127.0.0.1:18081:80"]
+  grafana:
+    ports: !override []
 networks:
   edge: !override {}
 YAML
@@ -43,16 +45,34 @@ expect() { # status, path
   echo "GET $2: $got"
 }
 
+# Prometheus gets metrics from both instances, and Grafana has the dashboard and can ask Prometheus.
+expect_metrics() {
+  local up='' board=''
+  for _ in $(seq 1 30); do
+    up="$(compose exec -T prometheus wget -qO- 'http://localhost:9090/api/v1/query?query=sum(up)' || true)"
+    board="$(compose exec -T grafana curl -s 'http://localhost:3000/api/datasources/proxy/uid/prometheus/api/v1/query?query=sum(up)' || true)"
+    if [[ "$up" == *'"2"]'* && "$board" == *'"2"]'* ]] \
+      && compose exec -T grafana curl -fsS -o /dev/null http://localhost:3000/api/dashboards/uid/team-chat; then
+      echo "Prometheus and Grafana: both instances"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Metrics are not complete. Prometheus: $up Grafana: $board"
+  return 1
+}
+
 if compose up -d --wait --wait-timeout 150 --pull missing \
   && expect 200 /actuator/health/readiness \
   && expect 200 / \
   && expect 401 /api/auth/me \
   && expect 404 /actuator/prometheus \
-  && expect 403 /files/unsigned; then
+  && expect 403 /files/unsigned \
+  && expect_metrics; then
   echo "Images $tag start and answer"
   exit 0
 fi
 echo "Images $tag failed the start-up check. Last log lines:"
 compose ps -a
-compose logs --no-color --tail 60 app-1 app-2 web files
+compose logs --no-color --tail 60 app-1 app-2 web files prometheus grafana
 exit 1

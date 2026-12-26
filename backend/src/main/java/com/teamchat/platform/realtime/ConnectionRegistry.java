@@ -78,12 +78,13 @@ class ConnectionRegistry implements SmartLifecycle {
         });
     }
 
-    void deliver(UUID workspaceId, Collection<UUID> recipients, String frame) {
+    /** @param afterEach called for each connection once the frame has been written to it */
+    void deliver(UUID workspaceId, Collection<UUID> recipients, String frame, Runnable afterEach) {
         TextMessage message = new TextMessage(frame);
         for (UUID userId : recipients) {
             for (Connection connection : byUser.getOrDefault(userId, Set.of())) {
                 if (connection.workspaceId().equals(workspaceId)) {
-                    send(connection, message);
+                    send(connection, message, afterEach);
                 }
             }
         }
@@ -95,12 +96,12 @@ class ConnectionRegistry implements SmartLifecycle {
     }
 
     void ping(Connection connection) {
-        send(connection, PING);
+        send(connection, PING, () -> { });
     }
 
     /** Tells every connection here that events may have been missed (FrameTypes.RESYNC). */
     void resyncAll() {
-        all().forEach(connection -> send(connection, RESYNC));
+        all().forEach(connection -> send(connection, RESYNC, () -> { }));
     }
 
     List<Connection> all() {
@@ -111,10 +112,11 @@ class ConnectionRegistry implements SmartLifecycle {
         return byId.size();
     }
 
-    private void send(Connection connection, TextMessage message) {
+    private void send(Connection connection, TextMessage message, Runnable afterwards) {
         Thread.startVirtualThread(() -> {
             try {
                 connection.session().sendMessage(message);
+                afterwards.run();
             } catch (IOException | RuntimeException e) {
                 // Gone, or too slow: LiveSocketHandler sets the limits. It reconnects and catches up.
                 log.debug("Could not send to connection {}: {}", connection.id(), e.toString());

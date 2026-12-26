@@ -23,10 +23,15 @@ import com.teamchat.platform.realtime.api.LiveEvents;
 import com.teamchat.platform.workspace.api.WorkspaceMembership;
 import com.teamchat.platform.workspace.api.WorkspaceRole;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Sending, editing, deleting and reading messages (PRD 3.5, 5.1-5.3; ARCHITECTURE §5).
@@ -65,15 +70,19 @@ class MessageService implements ScriptedMessages {
     private final MessageAttachments attachments;
     private final LiveEvents live;
     private final Clock clock;
+    private final Counter sent;
 
     MessageService(MessageRepository messages, ConversationAccess conversations, WorkspaceMembership workspaces,
-                   MessageAttachments attachments, LiveEvents live, Clock clock) {
+                   MessageAttachments attachments, LiveEvents live, Clock clock, MeterRegistry meters) {
         this.messages = messages;
         this.conversations = conversations;
         this.workspaces = workspaces;
         this.attachments = attachments;
         this.live = live;
         this.clock = clock;
+        this.sent = Counter.builder("chat.messages.sent")
+                .description("Messages stored, those of demo teammates included; retries of a stored one are not")
+                .register(meters);
     }
 
     /**
@@ -115,6 +124,7 @@ class MessageService implements ScriptedMessages {
         // Your own messages are never unread.
         conversations.markReadUpTo(conversationId, senderId, numbers.seq());
         announce(conversation, view);
+        countAfterCommit();
         return new SendResult(view, true);
     }
 
@@ -158,6 +168,15 @@ class MessageService implements ScriptedMessages {
     private void announce(ConversationRef conversation, MessageView message) {
         live.publishAfterCommit(conversation.workspaceId(), conversations.memberIds(conversation.id()),
                 FrameTypes.MESSAGE, message);
+    }
+
+    private void countAfterCommit() {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                sent.increment();
+            }
+        });
     }
 
     private MessageView view(MessageRow message) {

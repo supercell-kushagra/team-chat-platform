@@ -1,4 +1,8 @@
 # Added on top of the main application.yml in tests.
+# Any free one: several applications run at once.
+management:
+  server:
+    port: 0
 chat:
   # Most tests send faster than a person may. Tests about the limits turn them back on.
   rate-limit:

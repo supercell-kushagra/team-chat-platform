@@ -10,20 +10,21 @@ The focus is delivery guarantees that hold across two app instances: a confirmed
 lost, never duplicated and appears in the same order for everyone, and a client that drops its
 connection catches up on exactly what it missed. See [the architecture](docs/architecture/ARCHITECTURE.md).
 
-**Status:** in development. Steps 1–6 of 8 are done: accounts and sessions; workspaces, invite links,
-public and private channels, direct messages, and sending, editing and deleting messages with gapless
-numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
-disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover;
-unread counts, typing indicators, online status, and rate limits shared by both instances; image and
-PDF attachments in an S3-compatible store with short-lived download links; and full-text search. Of
-step 7, the public demo is done: a private sample workspace for each visitor, with teammates who type
-and answer. It works on phones too. Metrics and the load test are next. Every push to `main` that
-passes the tests is deployed to a server ([runbook](docs/engineering/DEPLOYMENT.md)).
+**Status:** in development. Steps 1–6 of 8 are done: accounts and sessions; workspaces, invite links, public
+and private channels, direct messages, and sending, editing and deleting messages with gapless numbering and
+duplicate protection; live delivery over WebSocket with gap detection, catch-up after a disconnect and
+automatic reconnect; two app instances connected through Redis pub/sub, with failover; unread counts, typing
+indicators, online status, and rate limits shared by both instances; image and PDF attachments in an
+S3-compatible store with short-lived download links; and full-text search. Of step 7, the public demo is
+done: a private sample workspace for each visitor, with teammates who type and answer. It works on phones
+too. Prometheus and a Grafana dashboard show connections, messages, delivery times and errors of both
+instances. The load test is next. Every push to `main` that passes the tests is deployed to a server
+([runbook](docs/engineering/DEPLOYMENT.md)).
 
 ## Stack
 
 Java 21 · Spring Boot · Spring Security · PostgreSQL · Flyway · Redis · WebSocket · Garage (S3) ·
-React · TypeScript · Tailwind CSS · Docker Compose · Testcontainers · GitHub Actions
+Prometheus · Grafana · React · TypeScript · Tailwind CSS · Docker Compose · Testcontainers · GitHub Actions
 
 ## Run locally
 

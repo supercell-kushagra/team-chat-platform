@@ -189,10 +189,4 @@ class AuthFlowIntegrationTest {
         mvc.perform(get("/api/auth/me").cookie(before)).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/auth/me").cookie(after)).andExpect(status().isOk());
     }
-
-    @Test
-    void healthIsPublicButMetricsAreNot() throws Exception {
-        mvc.perform(get("/actuator/health")).andExpect(status().isOk());
-        mvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
-    }
 }

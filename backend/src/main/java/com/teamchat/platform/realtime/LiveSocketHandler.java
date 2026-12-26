@@ -8,6 +8,9 @@ import java.util.UUID;
 import com.teamchat.platform.realtime.api.FrameTypes;
 import com.teamchat.platform.realtime.api.LiveActivity;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+
 import jakarta.websocket.Session;
 
 import org.apache.tomcat.websocket.Constants;
@@ -59,14 +62,19 @@ class LiveSocketHandler extends TextWebSocketHandler {
     private final JsonMapper json;
     private final Clock clock;
     private final Duration sendTimeLimit;
+    private final Counter reconnects;
 
     LiveSocketHandler(ConnectionRegistry registry, LiveActivity activity, JsonMapper json, Clock clock,
+                      MeterRegistry meters,
                       @Value("${chat.websocket.send-time-limit:PT5S}") Duration sendTimeLimit) {
         this.registry = registry;
         this.activity = activity;
         this.json = json;
         this.clock = clock;
         this.sendTimeLimit = sendTimeLimit;
+        this.reconnects = Counter.builder("chat.ws.reconnects")
+                .description("Connections opened by clients that had lost one")
+                .register(meters);
     }
 
     @Override
@@ -84,6 +92,11 @@ class LiveSocketHandler extends TextWebSocketHandler {
                 (UUID) attributes.get(HandshakeChecks.WORKSPACE_ID),
                 (String) attributes.get(HandshakeChecks.HTTP_SESSION_ID),
                 clock.millis());
+        boolean reconnect = Boolean.TRUE.equals(attributes.get(HandshakeChecks.RECONNECT));
+        if (reconnect) {
+            reconnects.increment();
+        }
+        log.info("Connection {} opened, user={}{}", connection.id(), connection.userId(), reconnect ? ", reconnect" : "");
         registry.add(connection);
         // Registered first, then "ready": see FrameTypes.READY for why the order matters.
         connection.session().sendMessage(READY);
@@ -140,5 +153,7 @@ class LiveSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         registry.remove(session.getId());
+        log.info("Connection {} closed, user={}, code={}", session.getId(),
+                session.getAttributes().get(HandshakeChecks.USER_ID), status.getCode());
     }
 }

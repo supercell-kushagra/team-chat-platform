@@ -15,9 +15,10 @@ describe('backoffDelay', () => {
 })
 
 describe('LiveSocket', () => {
-  let server: { onmessage?: (message: { data: string }) => void; close: () => void; send: (data: string) => void }
+  let server: { onmessage?: (message: { data: string }) => void; onclose?: (event: { code: number }) => void; close: () => void; send: (data: string) => void }
   let sent: string[]
   let opened: number
+  let addresses: string[]
   let heard: LiveEvent[]
   let socket: LiveSocket
 
@@ -26,8 +27,9 @@ describe('LiveSocket', () => {
     vi.stubGlobal('window', { location: { protocol: 'http:', host: 'test' } })
     vi.stubGlobal(
       'WebSocket',
-      function () {
+      function (address: string) {
         opened++
+        addresses.push(address)
         server = { close: () => {}, send: (data) => sent.push(data) }
         return server
       },
@@ -35,6 +37,7 @@ describe('LiveSocket', () => {
     heard = []
     sent = []
     opened = 0
+    addresses = []
     socket = new LiveSocket('w1', { checkAccess: async () => 'retry', onStatus: () => {}, onStopped: () => {} })
     socket.subscribe((event) => heard.push(event))
     socket.connect()
@@ -57,6 +60,20 @@ describe('LiveSocket', () => {
     socket.close()
     vi.advanceTimersByTime(RESYNC_SPREAD_MS)
     expect(heard).toEqual([])
+  })
+
+  it('says that it is a reconnect only when it had a connection and lost it', async () => {
+    const reconnecting = () => addresses.map((address) => address.endsWith('&reconnect=true'))
+    server.onclose?.({ code: 1006 }) // the first one never came to be
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(reconnecting()).toEqual([false, false])
+    server.onmessage?.({ data: '{"type":"ready"}' })
+    server.onclose?.({ code: 1006 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(reconnecting()).toEqual([false, false, true])
+    socket.close()
+    socket.connect() // opened anew by the page
+    expect(reconnecting()).toEqual([false, false, true, false])
   })
 
   it('answers a ping at once', () => {
