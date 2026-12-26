@@ -49,11 +49,11 @@ const refused = (status: number, detail: string) => new ApiError(status, detail,
 const photo = (id: string): Attachment => ({ id, fileName: `${id}.png`, contentType: 'image/png', sizeBytes: 3 })
 
 /** Shows the conversation as the page does. */
-function show(conversation: Partial<Conversation> = {}, { isOwner = false, outbox = new Outbox(() => new Promise(() => {})) } = {}) {
+function show(conversation: Partial<Conversation> = {}, { isOwner = false, canAttach = true, outbox = new Outbox(() => new Promise(() => {})) } = {}) {
   vi.spyOn(chat, 'conversation').mockResolvedValue({ ...channel, ...conversation })
   const onChanged = vi.fn()
   const view = (
-    <ConversationView conversationId="c1" live={live} outbox={outbox} members={[]} isOwner={isOwner} onChanged={onChanged} onRead={() => {}} />
+    <ConversationView conversationId="c1" live={live} outbox={outbox} members={[]} isOwner={isOwner} canAttach={canAttach} onChanged={onChanged} onRead={() => {}} />
   )
   const page = render(
     <MemoryRouter initialEntries={['/w/w1/c/c1']}>

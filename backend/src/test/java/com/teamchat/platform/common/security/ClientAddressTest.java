@@ -1,4 +1,4 @@
-package com.teamchat.platform.identity;
+package com.teamchat.platform.common.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

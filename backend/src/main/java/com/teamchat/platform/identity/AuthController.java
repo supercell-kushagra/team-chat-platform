@@ -2,6 +2,7 @@ package com.teamchat.platform.identity;
 
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
+import com.teamchat.platform.common.security.ClientAddress;
 import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 
@@ -16,11 +17,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.context.SecurityContextHolderStrategy;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -28,8 +24,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 /**
  * JSON sign-up and sign-in for the single-page app. Sign-out is handled by Spring Security at
@@ -41,18 +35,17 @@ class AuthController {
 
     private final UserAccountService accounts;
     private final AuthenticationManager authenticationManager;
-    private final SecurityContextRepository securityContextRepository;
+    private final SignInSessions sessions;
     private final RateLimiter rateLimiter;
-    private final SecurityContextHolderStrategy contextHolder = SecurityContextHolder.getContextHolderStrategy();
 
     AuthController(UserAccountService accounts,
                    AuthenticationManager authenticationManager,
-                   SecurityContextRepository securityContextRepository,
+                   SignInSessions sessions,
                    RateLimiter rateLimiter) {
         this.rateLimiter = rateLimiter;
         this.accounts = accounts;
         this.authenticationManager = authenticationManager;
-        this.securityContextRepository = securityContextRepository;
+        this.sessions = sessions;
     }
 
     record RegisterRequest(
@@ -65,11 +58,12 @@ class AuthController {
     record LoginRequest(@NotBlank @StorableText String email, @NotBlank String password) {
     }
 
-    record UserResponse(String id, String email, String displayName) {
+    /** {@code demo}: the account of a demo, which can do less (PRD 3.10). */
+    record UserResponse(String id, String email, String displayName, boolean demo) {
     }
 
     private static UserResponse response(AuthenticatedUser user) {
-        return new UserResponse(user.id().toString(), user.email(), user.displayName());
+        return new UserResponse(user.id().toString(), user.email(), user.displayName(), user.demo());
     }
 
     @PostMapping("/register")
@@ -94,22 +88,9 @@ class AuthController {
         authenticationManager.authenticate(
                 UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password()));
 
-        return response(signIn(accounts.findAuthenticatedUser(request.email()), httpRequest, httpResponse));
-    }
-
-    private AuthenticatedUser signIn(AuthenticatedUser user, HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
-        // Session fixation protection: never keep a session ID that existed before sign-in.
-        if (httpRequest.getSession(false) != null) {
-            httpRequest.changeSessionId();
-        }
-
-        var authentication = UsernamePasswordAuthenticationToken.authenticated(
-                user, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
-        SecurityContext context = contextHolder.createEmptyContext();
-        context.setAuthentication(authentication);
-        contextHolder.setContext(context);
-        securityContextRepository.saveContext(context, httpRequest, httpResponse);
-        return user;
+        AuthenticatedUser user = accounts.findAuthenticatedUser(request.email());
+        sessions.start(user, httpRequest, httpResponse);
+        return response(user);
     }
 
     @GetMapping("/me")

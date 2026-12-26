@@ -2,7 +2,8 @@ import { api } from './client'
 
 export type Role = 'OWNER' | 'MEMBER'
 
-export type Workspace = { id: string; name: string; role: Role; createdAt: string }
+/** demo: a visitor's sample workspace, where nobody can be invited and no files attached. */
+export type Workspace = { id: string; name: string; role: Role; demo: boolean; createdAt: string }
 export type Member = { userId: string; displayName: string; role: Role; joinedAt: string }
 export type UserSummary = { id: string; displayName: string }
 export type CreatedInvite = { id: string; token: string; expiresAt: string }

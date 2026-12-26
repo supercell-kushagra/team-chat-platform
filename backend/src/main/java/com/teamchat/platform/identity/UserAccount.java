@@ -34,7 +34,7 @@ class UserAccount implements Persistable<UUID> {
     @Column(name = "display_name", nullable = false)
     private String displayName;
 
-    /** A sample account inside a demo workspace (PRD 3.10). Set only by the demo module. */
+    /** The account of a demo's visitor or sample teammate (PRD 3.10). */
     @Column(name = "is_demo", nullable = false)
     private boolean demo;
 
@@ -60,8 +60,19 @@ class UserAccount implements Persistable<UUID> {
         return account;
     }
 
+    /**
+     * An account nobody can sign in to with a password: "!" is not a BCrypt hash, so no password ever
+     * matches it. Its address can't exist either: ".invalid" is reserved for that.
+     */
+    static UserAccount createDemo(String displayName, Instant now) {
+        UserAccount account = create(null, "{bcrypt}!", displayName, now);
+        account.email = "demo-" + account.id + "@demo.invalid";
+        account.demo = true;
+        return account;
+    }
+
     AuthenticatedUser toAuthenticatedUser() {
-        return new AuthenticatedUser(id, email, displayName);
+        return new AuthenticatedUser(id, email, displayName, demo);
     }
 
     @Override

@@ -92,6 +92,9 @@ export function AuthPage({ mode }: { mode: Mode }) {
           <>Already registered? <Link className="underline" to="/login">Sign in</Link></>
         )}
       </p>
+      <p className="mt-2 text-sm text-slate-600">
+        Just looking? <Link className="underline" to="/demo">Try the demo</Link>, no account needed.
+      </p>
     </div>
   )
 }

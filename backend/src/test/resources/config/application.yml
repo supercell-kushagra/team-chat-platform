@@ -6,3 +6,7 @@ chat:
   files:
     # Tests run the clean-up themselves: a scheduled run could take files a test is still looking at.
     clean-up-interval: PT24H
+  demo:
+    # The same for the demo's jobs. Every application a test starts would otherwise work on every demo.
+    activity-interval: PT24H
+    clean-up-interval: PT24H

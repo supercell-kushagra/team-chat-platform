@@ -1,5 +1,6 @@
 package com.teamchat.platform.workspace;
 
+import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 import com.teamchat.platform.workspace.InviteService.InvitePreview;
 import com.teamchat.platform.workspace.WorkspaceController.WorkspaceResponse;
@@ -39,6 +40,9 @@ class InviteController {
 
     @PostMapping("/accept")
     WorkspaceResponse accept(@AuthenticationPrincipal AuthenticatedUser user, @Valid @RequestBody TokenRequest request) {
+        if (user.demo()) {
+            throw new ForbiddenException("Demo accounts can't join other workspaces");
+        }
         return WorkspaceResponse.of(invites.accept(request.token(), user.id()));
     }
 }

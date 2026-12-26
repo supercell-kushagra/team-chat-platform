@@ -1,4 +1,4 @@
-package com.teamchat.platform.identity;
+package com.teamchat.platform.common.security;
 
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -10,7 +10,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 
 /** Subjects for the limits on people who aren't signed in yet. */
-final class ClientAddress {
+public final class ClientAddress {
 
     private ClientAddress() {
     }
@@ -20,7 +20,7 @@ final class ClientAddress {
      * server gets a whole /64, so counting single addresses would let one machine use a new one for
      * every attempt.
      */
-    static String network(String address) {
+    public static String network(String address) {
         if (address == null || !address.contains(":")) {
             return String.valueOf(address);
         }
@@ -36,7 +36,7 @@ final class ClientAddress {
     }
 
     /** Hashed, so that no email or IP addresses are stored in Redis. */
-    static String subject(String... parts) {
+    public static String subject(String... parts) {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256")
                     .digest(String.join("|", parts).getBytes(StandardCharsets.UTF_8));

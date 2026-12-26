@@ -20,10 +20,10 @@ import org.springframework.stereotype.Repository;
 @Repository
 class WorkspaceRepository {
 
-    record WorkspaceRow(UUID id, String name, UUID ownerId, Instant createdAt) {
+    record WorkspaceRow(UUID id, String name, UUID ownerId, boolean demo, Instant createdAt) {
     }
 
-    record MyWorkspaceRow(UUID id, String name, WorkspaceRole role, Instant createdAt) {
+    record MyWorkspaceRow(UUID id, String name, WorkspaceRole role, boolean demo, Instant createdAt) {
     }
 
     record MemberRow(UUID userId, WorkspaceRole role, Instant joinedAt) {
@@ -57,12 +57,13 @@ class WorkspaceRepository {
                 .param("owner", ownerId).query(Long.class).single();
     }
 
-    void insertWorkspace(UUID id, String name, UUID ownerId, Instant now) {
+    void insertWorkspace(UUID id, String name, UUID ownerId, boolean demo, Instant now) {
         jdbc.sql("""
-                INSERT INTO workspace (id, name, owner_id, created_at)
-                VALUES (:id, :name, :owner, :now)
+                INSERT INTO workspace (id, name, owner_id, is_demo, created_at)
+                VALUES (:id, :name, :owner, :demo, :now)
                 """)
-                .param("id", id).param("name", name).param("owner", ownerId).param("now", toDb(now))
+                .param("id", id).param("name", name).param("owner", ownerId).param("demo", demo)
+                .param("now", toDb(now))
                 .update();
     }
 
@@ -92,17 +93,17 @@ class WorkspaceRepository {
     }
 
     Optional<WorkspaceRow> findWorkspace(UUID workspaceId) {
-        return jdbc.sql("SELECT id, name, owner_id, created_at FROM workspace WHERE id = :id")
+        return jdbc.sql("SELECT id, name, owner_id, is_demo, created_at FROM workspace WHERE id = :id")
                 .param("id", workspaceId)
                 .query((rs, n) -> new WorkspaceRow(
                         rs.getObject("id", UUID.class), rs.getString("name"),
-                        rs.getObject("owner_id", UUID.class), fromDb(rs, "created_at")))
+                        rs.getObject("owner_id", UUID.class), rs.getBoolean("is_demo"), fromDb(rs, "created_at")))
                 .optional();
     }
 
     List<MyWorkspaceRow> findForUser(UUID userId) {
         return jdbc.sql("""
-                SELECT w.id, w.name, m.role, w.created_at
+                SELECT w.id, w.name, m.role, w.is_demo, w.created_at
                 FROM workspace_member m
                 JOIN workspace w ON w.id = m.workspace_id
                 WHERE m.user_id = :user
@@ -111,7 +112,7 @@ class WorkspaceRepository {
                 .param("user", userId)
                 .query((rs, n) -> new MyWorkspaceRow(
                         rs.getObject("id", UUID.class), rs.getString("name"),
-                        WorkspaceRole.valueOf(rs.getString("role")), fromDb(rs, "created_at")))
+                        WorkspaceRole.valueOf(rs.getString("role")), rs.getBoolean("is_demo"), fromDb(rs, "created_at")))
                 .list();
     }
 
@@ -184,6 +185,11 @@ class WorkspaceRepository {
                 .query((rs, n) -> new ValidInvite(
                         rs.getObject("id", UUID.class), rs.getObject("workspace_id", UUID.class), rs.getString("name")))
                 .optional();
+    }
+
+    /** With everything in it: members, conversations and messages go too. Returns false if it is not a demo. */
+    boolean deleteDemo(UUID workspaceId) {
+        return jdbc.sql("DELETE FROM workspace WHERE id = :id AND is_demo").param("id", workspaceId).update() == 1;
     }
 
     boolean isDemo(UUID workspaceId) {

@@ -4,11 +4,13 @@ import { ApiError } from '../api/client'
 import { chat, conversationLabel, type Conversation, type Member, type Workspace } from '../api/chat'
 import { useAuth } from '../auth/AuthContext'
 import { ConversationView } from '../chat/ConversationView'
+import { DemoBanner } from '../chat/DemoBanner'
 import { Outboxes } from '../chat/outbox'
 import { SearchPanel } from '../chat/SearchPanel'
 import { UnreadTracker } from '../chat/unreadTracker'
 import { ChannelsPanel, InvitesPanel, MembersPanel, OnlineDot } from '../chat/WorkspacePanels'
 import { LiveSocket, type LiveStatus } from '../realtime/liveSocket'
+import type { DemoPageState } from './DemoPage'
 
 export function WorkspacePage() {
   const { workspaceId = '', conversationId, panel } = useParams()
@@ -27,6 +29,7 @@ export function WorkspacePage() {
   /** Presence changes heard since the online list was last requested. */
   const presenceSince = useRef(new Map<string, boolean>())
   const userId = user?.id ?? ''
+  const inDemo = user?.demo === true
   const tracker = useMemo(() => new UnreadTracker(userId, setUnread), [userId])
 
   const refresh = useCallback(
@@ -96,9 +99,10 @@ export function WorkspacePage() {
             (err: unknown) => (err instanceof ApiError && (err.status === 401 || err.status === 404) ? 'stop' : 'retry'),
           ),
         onStatus: setLiveStatus,
-        onStopped: (reason) => (reason === 'signed-out' ? void refreshUser() : setRemoved(true)),
+        // A demo ends together with its sign-in, but its visitor has no use for the sign-in page.
+        onStopped: (reason) => (reason === 'signed-out' && !inDemo ? void refreshUser() : setRemoved(true)),
       }),
-    [workspaceId, refreshUser],
+    [workspaceId, inDemo, refreshUser],
   )
 
   useEffect(() => {
@@ -140,6 +144,10 @@ export function WorkspacePage() {
     }
   }, [live, refresh, loadPresence, tracker, outboxes])
 
+  if (removed && inDemo) {
+    const state: DemoPageState = { notice: 'That demo has ended, or you were removed from it.' }
+    return <Navigate to="/demo" replace state={state} />
+  }
   if (removed) {
     return <p className="mt-16 text-center text-slate-600">You're no longer a member of this workspace. <Link className="text-blue-700" to="/">Back</Link></p>
   }
@@ -156,6 +164,7 @@ export function WorkspacePage() {
   }
 
   const isOwner = workspace.role === 'OWNER'
+  const canInvite = isOwner && !workspace.demo
   const channels = sidebar.filter((c) => c.kind === 'CHANNEL')
   const dms = sidebar.filter((c) => c.kind === 'DM')
 
@@ -192,50 +201,54 @@ export function WorkspacePage() {
   }
 
   return (
-    <div className="-mx-4 flex h-[calc(100vh-57px)]">
-      <nav className="w-60 shrink-0 overflow-y-auto bg-slate-900 p-3">
-        <Link to="/" className="block font-semibold text-white">{workspace.name}</Link>
-        <p className={`mb-4 text-xs ${liveStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'}`}>
-          {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
-        </p>
-        <div className="mb-4">{link(`/w/${workspaceId}/p/search`, 'Search', panel === 'search')}</div>
-        <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
-        {channels.map(conversationLink)}
-        {link(`/w/${workspaceId}/p/channels`, '+ Browse channels', panel === 'channels')}
-        <p className="mb-1 mt-4 text-xs uppercase tracking-wide text-slate-400">Direct messages</p>
-        {dms.map(conversationLink)}
-        {link(`/w/${workspaceId}/p/members`, 'Members', panel === 'members')}
-        {isOwner && link(`/w/${workspaceId}/p/invites`, 'Invite people', panel === 'invites')}
-      </nav>
-      <div className="min-w-0 flex-1 bg-slate-50">
-        {conversationId ? (
-          <ConversationView
-            key={conversationId}
-            conversationId={conversationId}
-            live={live}
-            outbox={outboxes.of(conversationId)}
-            members={members}
-            isOwner={isOwner}
-            onChanged={() => void refresh()}
-            onRead={onRead}
-          />
-        ) : panel === 'channels' ? (
-          <ChannelsPanel workspaceId={workspaceId} isOwner={isOwner} onChanged={refresh} />
-        ) : panel === 'members' ? (
-          <MembersPanel
-            workspaceId={workspaceId}
-            members={members}
-            online={online}
-            currentUserId={userId}
-            isOwner={isOwner}
-            onOpenDm={(id) => void openDm(id)}
-            onChanged={refresh}
-          />
-        ) : panel === 'search' ? (
-          <SearchPanel workspaceId={workspaceId} conversations={sidebar} members={members} />
-        ) : panel === 'invites' && isOwner ? (
-          <InvitesPanel workspaceId={workspaceId} />
-        ) : null}
+    <div className="-mx-4 flex h-[calc(100vh-57px)] flex-col">
+      {workspace.demo && <DemoBanner />}
+      <div className="flex min-h-0 flex-1">
+        <nav className="w-60 shrink-0 overflow-y-auto bg-slate-900 p-3">
+          <Link to="/" className="block font-semibold text-white">{workspace.name}</Link>
+          <p className={`mb-4 text-xs ${liveStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'}`}>
+            {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
+          </p>
+          <div className="mb-4">{link(`/w/${workspaceId}/p/search`, 'Search', panel === 'search')}</div>
+          <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
+          {channels.map(conversationLink)}
+          {link(`/w/${workspaceId}/p/channels`, '+ Browse channels', panel === 'channels')}
+          <p className="mb-1 mt-4 text-xs uppercase tracking-wide text-slate-400">Direct messages</p>
+          {dms.map(conversationLink)}
+          {link(`/w/${workspaceId}/p/members`, 'Members', panel === 'members')}
+          {canInvite && link(`/w/${workspaceId}/p/invites`, 'Invite people', panel === 'invites')}
+        </nav>
+        <div className="min-w-0 flex-1 bg-slate-50">
+          {conversationId ? (
+            <ConversationView
+              key={conversationId}
+              conversationId={conversationId}
+              live={live}
+              outbox={outboxes.of(conversationId)}
+              members={members}
+              isOwner={isOwner}
+              canAttach={!workspace.demo}
+              onChanged={() => void refresh()}
+              onRead={onRead}
+            />
+          ) : panel === 'channels' ? (
+            <ChannelsPanel workspaceId={workspaceId} isOwner={isOwner} onChanged={refresh} />
+          ) : panel === 'members' ? (
+            <MembersPanel
+              workspaceId={workspaceId}
+              members={members}
+              online={online}
+              currentUserId={userId}
+              isOwner={isOwner}
+              onOpenDm={(id) => void openDm(id)}
+              onChanged={refresh}
+            />
+          ) : panel === 'search' ? (
+            <SearchPanel workspaceId={workspaceId} conversations={sidebar} members={members} />
+          ) : panel === 'invites' && canInvite ? (
+            <InvitesPanel workspaceId={workspaceId} />
+          ) : null}
+        </div>
       </div>
     </div>
   )

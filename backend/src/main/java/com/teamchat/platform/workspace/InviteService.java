@@ -6,14 +6,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import com.teamchat.platform.common.security.LinkTokens;
+import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.NotFoundException;
 import com.teamchat.platform.workspace.WorkspaceRepository.InviteRow;
 import com.teamchat.platform.workspace.WorkspaceRepository.MyWorkspaceRow;
 import com.teamchat.platform.workspace.WorkspaceRepository.ValidInvite;
-import com.teamchat.platform.workspace.api.MemberJoined;
-import com.teamchat.platform.workspace.api.WorkspaceRole;
 
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,14 +35,11 @@ class InviteService {
 
     private final WorkspaceRepository workspaces;
     private final WorkspaceService workspaceService;
-    private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    InviteService(WorkspaceRepository workspaces, WorkspaceService workspaceService,
-                  ApplicationEventPublisher events, Clock clock) {
+    InviteService(WorkspaceRepository workspaces, WorkspaceService workspaceService, Clock clock) {
         this.workspaces = workspaces;
         this.workspaceService = workspaceService;
-        this.events = events;
         this.clock = clock;
     }
 
@@ -51,11 +47,14 @@ class InviteService {
     @Transactional
     CreatedInvite create(UUID workspaceId, UUID actorId) {
         workspaceService.requireOwner(workspaceId, actorId);
+        if (workspaces.isDemo(workspaceId)) {
+            throw new ForbiddenException("Nobody can be invited to a demo workspace");
+        }
         Instant now = clock.instant();
         Instant expiresAt = now.plus(VALID_FOR);
         UUID id = UUID.randomUUID();
-        String token = InviteTokens.newToken();
-        workspaces.insertInvite(id, workspaceId, InviteTokens.hash(token), actorId, now, expiresAt);
+        String token = LinkTokens.newToken();
+        workspaces.insertInvite(id, workspaceId, LinkTokens.hash(token), actorId, now, expiresAt);
         return new CreatedInvite(id, token, expiresAt);
     }
 
@@ -82,21 +81,17 @@ class InviteService {
 
     /**
      * Joins the workspace. Accepting twice (a double click, or an existing member opening the link)
-     * returns the workspace without changing anything: the insert is ON CONFLICT DO NOTHING, and
-     * {@link MemberJoined} is published only when a row was really inserted.
+     * returns the workspace without changing anything.
      */
     @Transactional
     MyWorkspaceRow accept(String token, UUID userId) {
         ValidInvite invite = findValid(token);
-        Instant now = clock.instant();
-        if (workspaces.insertMember(invite.workspaceId(), userId, WorkspaceRole.MEMBER, now)) {
-            events.publishEvent(new MemberJoined(invite.workspaceId(), userId, now));
-        }
+        workspaceService.addMember(invite.workspaceId(), userId);
         return workspaceService.get(invite.workspaceId(), userId);
     }
 
     private ValidInvite findValid(String token) {
-        return workspaces.findValidInvite(InviteTokens.hash(token), clock.instant())
+        return workspaces.findValidInvite(LinkTokens.hash(token), clock.instant())
                 .orElseThrow(() -> new NotFoundException("This invite link is invalid or has expired"));
     }
 }

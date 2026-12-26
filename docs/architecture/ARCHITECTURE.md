@@ -59,7 +59,7 @@ Why not microservices: same reason as project 1. One developer, one database, in
 | `messaging` | `message` | Send, edit, delete, numbering, de-duplication, history, catch-up, search |
 | `attachment` | `attachment`, the object store bucket | Upload checks, storage, download links, clean-up |
 | `realtime` | Redis channel `chat:events`, `presence:*` keys | WebSocket endpoint, connection registry, Redis bridge, presence, typing |
-| `demo` | `demo_event` | Demo workspaces, sample teammates' scripted activity, 24-hour clean-up |
+| `demo` | `demo_workspace`, `demo_person`, `demo_event` | Demo workspaces, sample teammates' scripted activity, 24-hour clean-up |
 | platform | (none) | Rate limiter (Redis), security config, metrics, clock, IDs |
 
 Rules, as in project 1:
@@ -92,7 +92,9 @@ message             id, conversation_id, seq, change_seq, sender_id, client_mess
 attachment          id, uploader_id, conversation_id, message_id (null until sent),
                     object_key, file_name, content_type, size_bytes,
                     position, created_at, removed_at
-demo_event          id, workspace_id, due_at, kind, payload
+demo_workspace      workspace_id PK, ends_at, answers, join_token_hash, joined_at
+demo_person         user_id PK, workspace_id, person         ← who plays the visitor and each teammate
+demo_event          id, workspace_id, due_at, user_id, conversation_id, body (null: "is typing")
 ```
 
 Added while building step 2 (V3–V5): `workspace_member.joined_at`; `invite.created_by`, `created_at`;
@@ -101,7 +103,8 @@ Added while building step 2 (V3–V5): `workspace_member.joined_at`; `invite.cre
 `OWNER` row per workspace. Added in step 6 (V6, V7): `attachment.file_name` (shown, and used as the
 download's name), `position` (order within the message; at most 4), `removed_at` (waiting for the
 clean-up); `message.search_vector`. V8 adds
-`attachment.workspace_id`, and lets `message.body` be empty (not null) when the message has files.
+`attachment.workspace_id`, and lets `message.body` be empty (not null) when the message has files. V9 adds
+the three `demo_` tables (step 7).
 
 Notes:
 
@@ -331,8 +334,8 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 | Job | Every | Made safe by |
 |---|---|---|
 | Presence sweep | 15 s | `ZREM` result: only one instance wins each removal (§8) |
-| Demo activity (sample teammates reply and type) | 2 s | Due rows claimed with `SELECT … FOR UPDATE SKIP LOCKED`: each instance takes different rows, none is done twice |
-| Demo workspace clean-up (24 h) | 10 min | Same `SKIP LOCKED` claim per workspace |
+| Demo activity (sample teammates reply and type) | 1 s | Due rows claimed with `SELECT … FOR UPDATE SKIP LOCKED`: each instance takes different rows, none is done twice |
+| Demo workspace clean-up (24 h) | 10 min | Same `SKIP LOCKED` claim per demo |
 | File clean-up: unsent uploads, files of deleted messages | 1 min | Same `SKIP LOCKED` claim |
 
 `SKIP LOCKED` is new compared with project 1, which used an advisory lock so that only one instance did all the work. Here both instances share the work.
@@ -385,7 +388,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
   - slow-client disconnect
 - **Two-instance test:** two application contexts in one test, on different ports, sharing the same containers. A message sent through instance A arrives on a socket connected to instance B. The rate limit holds across both.
 - **Failure tests:** Redis stopped mid-test (sending still works, live push resumes later); instance stopped (client catches up on the other).
-- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and for finding links; component tests of the conversation screen.
+- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and for finding links; component tests of the conversation screen, and of the whole app for the demo.
 - Every guarantee in PRD 7 has its "break it" drill recorded in the study guide.
 
 ---
@@ -457,6 +460,8 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D28 | A message needs text or a file | Approved (step 6; amends PRD 3.5) |
 | D29 | The sender can delete a message, and in a channel the workspace owner can too; both also in archived channels (§5) | Approved (2026-12-25; amends PRD 3.3 and 3.5) |
 | D30 | A virtual thread for every frame and close, and limits of 5 s per write and 512 KB waiting (§6, slow clients) | Approved (2026-12-26) |
+| D31 | Each demo visitor owns a private workspace; the teammates' actions are rows claimed with `SKIP LOCKED`; the demo hears about messages only after commit (§19) | Approved (2026-12-26) |
+| D32 | Demo limits as in §19 | Approved (2026-12-26) |
 
 ---
 
@@ -472,3 +477,29 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 8. Handbook, study guide, podcast episodes.
 
 Each step ends with its tests run and the results reported.
+
+---
+
+## 19. The public demo (PRD 3.10)
+
+One visitor alone must see a chat that is alive, and strangers must never meet each other on the developer's site. So each visitor gets a workspace of their own.
+
+**Starting.** `POST /api/demo` needs no sign-in. In one transaction it creates an account for the visitor ("Guest", with no usable password), three sample teammates, and a workspace that the visitor owns, with channels, a direct message and some history. Then it signs the visitor in. Someone who already has a demo gets the same one back.
+
+**Module.** `demo` owns `demo_workspace` (when it ends, the second-browser token), `demo_person` (which account plays whom) and `demo_event`. Everything else it does through the other modules' `api` packages, so sample messages pass the same numbering, membership checks and live events as real ones. Nothing depends on it. Messaging only announces "a message was sent", after the commit. The demo listens: for a real account it returns at once, without a query, and for a demo account it goes on on another thread. So it can neither slow down nor break a real chat.
+
+**Scripted teammates.** What a teammate does next is a row in `demo_event` with the time it is due: type, or post this text. Both instances look for due rows every second and claim them with `FOR UPDATE SKIP LOCKED` (§11). The message is stored and its row deleted in one transaction, so it is posted exactly once even if an instance dies half way. Only the first row of each demo can be claimed, so two instances can't swap an answer with the one before it. When the visitor writes, a teammate types and answers, and the answers point at things to try: editing, search, unread counts. After 30 answers they fall silent. An action that is refused, because the visitor removed that teammate or archived the channel, is dropped, and so is one that fails: a missing line is no loss, but one that is tried for ever would hold up the others.
+
+**Lock order.** A demo's own row first, then its `demo_event` rows, then the other modules' rows. Planning an answer and the clean-up start with the first, doing an event starts with the second, and none goes back. So the clean-up can run while people are still writing.
+
+**Second browser.** The visitor can create a link that signs its reader in as one of the teammates: a random token, stored only as a hash and carried after the `#`, like an invite. From then on the script is over, because two people are chatting. Opened in the visitor's own browser, the page explains why it needs another one instead of replacing their sign-in.
+
+**Limits.** Demo accounts are marked as such in their sign-in session, so most checks need no query. They have no password: the only ways in are starting a demo and the second-browser link.
+
+| What | Limit |
+|---|---|
+| Starting a demo | 10 a day per address, 200 at the same time in total |
+| Sending or editing | 5 per 10 seconds, and 300 a day per person |
+| Attachments, invite links, more workspaces, joining others | none |
+
+**The end.** Every 10 minutes each instance claims demos older than 24 hours and deletes each in its own transaction: the workspace with everything in it, then its accounts and their sign-in sessions. Open tabs are told `workspace.removed`.

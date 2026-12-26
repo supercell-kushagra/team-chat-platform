@@ -17,6 +17,7 @@ import com.teamchat.platform.conversation.api.ConversationKind;
 import com.teamchat.platform.conversation.api.ConversationRef;
 import com.teamchat.platform.conversation.api.MessageNumbers;
 import com.teamchat.platform.messaging.MessageRepository.MessageRow;
+import com.teamchat.platform.messaging.api.ScriptedMessages;
 import com.teamchat.platform.realtime.api.FrameTypes;
 import com.teamchat.platform.realtime.api.LiveEvents;
 import com.teamchat.platform.workspace.api.WorkspaceMembership;
@@ -36,7 +37,7 @@ import org.springframework.transaction.annotation.Transactional;
  * commit (ARCHITECTURE §6); clients that miss the announcement catch up with {@link #changesAfter}.
  */
 @Service
-class MessageService {
+class MessageService implements ScriptedMessages {
 
     static final int MAX_PAGE = 100;
 
@@ -115,6 +116,27 @@ class MessageService {
         conversations.markReadUpTo(conversationId, senderId, numbers.seq());
         announce(conversation, view);
         return new SendResult(view, true);
+    }
+
+    @Override
+    @Transactional
+    public void post(UUID conversationId, UUID senderId, UUID clientMessageId, String text) {
+        send(conversationId, senderId, clientMessageId, text, List.of());
+    }
+
+    @Override
+    @Transactional
+    public long importHistory(UUID conversationId, List<PastMessage> history) {
+        long last = 0;
+        for (PastMessage past : history) {
+            conversations.lockForWriting(conversationId, past.senderId()).requireNotArchived();
+            MessageNumbers numbers = conversations.takeMessageNumbers(conversationId);
+            messages.insert(new MessageRow(UUID.randomUUID(), conversationId, numbers.seq(), numbers.changeSeq(),
+                    past.senderId(), UUID.randomUUID(), textOrEmpty(past.text(), false), past.sentAt(), null, null));
+            conversations.markReadUpTo(conversationId, past.senderId(), numbers.seq());
+            last = numbers.seq();
+        }
+        return last;
     }
 
     /** A message needs text or a file (PRD 3.5). Only spaces is no text. */

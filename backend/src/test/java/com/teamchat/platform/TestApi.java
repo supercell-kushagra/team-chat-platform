@@ -63,6 +63,18 @@ public final class TestApi {
         return new TestUser(UUID.fromString(id), name, session);
     }
 
+    /** Starts a demo. Returns its visitor, signed in. */
+    public TestUser startDemo() throws Exception {
+        Cookie session = post(null, "/api/demo", null).andExpect(status().isCreated())
+                .andReturn().getResponse().getCookie("SESSION");
+        return new TestUser(readId(get(new TestUser(null, "Guest", session), "/api/auth/me"), "$.id"), "Guest", session);
+    }
+
+    /** The workspace of the demo this user is in. */
+    public UUID demoWorkspace(TestUser user) throws Exception {
+        return readId(get(user, "/api/demo").andExpect(status().isOk()), "$.workspaceId");
+    }
+
     public ResultActions get(TestUser user, String url, Object... vars) throws Exception {
         return mvc.perform(withSession(MockMvcRequestBuilders.get(url, vars), user));
     }

@@ -3,13 +3,10 @@ package com.teamchat.platform.realtime;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import com.teamchat.platform.realtime.api.FrameTypes;
-import com.teamchat.platform.realtime.api.LiveEvents;
-import com.teamchat.platform.realtime.api.TypingAudience;
+import com.teamchat.platform.realtime.api.LiveActivity;
 
 import jakarta.websocket.Session;
 
@@ -58,20 +55,15 @@ class LiveSocketHandler extends TextWebSocketHandler {
     private static final TextMessage READY = new TextMessage("{\"type\":\"" + FrameTypes.READY + "\"}");
 
     private final ConnectionRegistry registry;
-    private final Presence presence;
-    private final TypingAudience typingAudience;
-    private final LiveEvents live;
+    private final LiveActivity activity;
     private final JsonMapper json;
     private final Clock clock;
     private final Duration sendTimeLimit;
 
-    LiveSocketHandler(ConnectionRegistry registry, Presence presence, TypingAudience typingAudience,
-                      LiveEvents live, JsonMapper json, Clock clock,
+    LiveSocketHandler(ConnectionRegistry registry, LiveActivity activity, JsonMapper json, Clock clock,
                       @Value("${chat.websocket.send-time-limit:PT5S}") Duration sendTimeLimit) {
         this.registry = registry;
-        this.presence = presence;
-        this.typingAudience = typingAudience;
-        this.live = live;
+        this.activity = activity;
         this.json = json;
         this.clock = clock;
         this.sendTimeLimit = sendTimeLimit;
@@ -120,12 +112,10 @@ class LiveSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    /** Redis is called on another thread, so this connection's next frame doesn't wait for it. */
     private void beat(Connection connection) {
-        Thread.startVirtualThread(() -> presence.beat(connection.workspaceId(), connection.userId()));
+        activity.seen(connection.workspaceId(), connection.userId());
     }
 
-    /** Never stored, and nothing depends on it arriving. */
     private void typing(Connection connection, String rawConversationId) {
         UUID conversationId;
         try {
@@ -140,11 +130,7 @@ class LiveSocketHandler extends TextWebSocketHandler {
         }
         connection.lastTyping().set(now);
         try {
-            List<UUID> audience = typingAudience.audienceOf(connection.workspaceId(), conversationId, connection.userId());
-            if (!audience.isEmpty()) {
-                live.publishAfterCommit(connection.workspaceId(), audience, FrameTypes.TYPING,
-                        Map.of("conversationId", conversationId, "userId", connection.userId()));
-            }
+            activity.typing(connection.workspaceId(), conversationId, connection.userId());
         } catch (RuntimeException e) {
             // Otherwise Spring would close the connection over a lost "is typing".
             log.debug("Typing not announced: {}", e.toString());

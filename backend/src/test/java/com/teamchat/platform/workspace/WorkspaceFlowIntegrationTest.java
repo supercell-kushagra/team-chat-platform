@@ -11,6 +11,7 @@ import java.util.UUID;
 import com.teamchat.platform.TestApi;
 import com.teamchat.platform.TestApi.TestUser;
 import com.teamchat.platform.TestcontainersConfiguration;
+import com.teamchat.platform.common.security.LinkTokens;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -139,7 +140,7 @@ class WorkspaceFlowIntegrationTest {
 
         String expired = createInvite(workspaceId);
         jdbc.sql("UPDATE invite SET created_at = now() - interval '8 days', expires_at = now() - interval '1 day' WHERE token_hash = :h")
-                .param("h", InviteTokens.hash(expired)).update();
+                .param("h", LinkTokens.hash(expired)).update();
 
         String unknownDetail = read(api.post(bob, "/api/invites/accept", token("no-such-token"))
                 .andExpect(status().isNotFound()), "$.detail");
@@ -160,7 +161,7 @@ class WorkspaceFlowIntegrationTest {
 
         String stored = jdbc.sql("SELECT token_hash FROM invite WHERE workspace_id = :ws")
                 .param("ws", workspaceId).query(String.class).single();
-        assertThat(stored).isNotEqualTo(invite).hasSize(64).isEqualTo(InviteTokens.hash(invite));
+        assertThat(stored).isNotEqualTo(invite).hasSize(64).isEqualTo(LinkTokens.hash(invite));
     }
 
     @Test

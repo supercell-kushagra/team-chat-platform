@@ -3,8 +3,9 @@ package com.teamchat.platform.common.ratelimit;
 import java.time.Duration;
 
 /**
- * The limits of PRD 4. Each is a token bucket: {@code capacity} actions at once, refilled evenly over
- * {@code period}. So "10 per 10 seconds" allows a burst of 10 and then one per second.
+ * The limits of PRD 4, and those of the demo (ARCHITECTURE §19). Each is a token bucket:
+ * {@code capacity} actions at once, refilled evenly over {@code period}. So "10 per 10 seconds" allows a
+ * burst of 10 and then one per second.
  */
 public enum RateLimit {
 
@@ -25,8 +26,14 @@ public enum RateLimit {
     SIGN_UP(10, Duration.ofHours(1)),
     /** Creating a workspace, per user. */
     CREATE_WORKSPACE(3, Duration.ofDays(1)),
-    /** Creating an invite link, per user. */
-    CREATE_INVITE(20, Duration.ofDays(1));
+    /** Creating an invite link, or a demo's link for a second browser, per user. */
+    CREATE_INVITE(20, Duration.ofDays(1)),
+    /** Starting a demo, from one address. */
+    DEMO_START(10, Duration.ofDays(1)),
+    /** For a demo account, instead of {@link #MESSAGE}. */
+    DEMO_MESSAGE(5, Duration.ofSeconds(10)),
+    /** For a demo account, on top of {@link #DEMO_MESSAGE}. */
+    DEMO_MESSAGES_A_DAY(300, Duration.ofDays(1));
 
     final int capacity;
     final Duration period;

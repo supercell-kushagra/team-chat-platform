@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
-import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router'
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { AuthProvider, useAuth } from './auth/AuthContext'
 import { rememberReturnTo } from './auth/returnTo'
 import { AuthPage } from './pages/AuthPage'
+import { DemoPage, type DemoPageState } from './pages/DemoPage'
 import { JoinPage } from './pages/JoinPage'
 import { WorkspacePage } from './pages/WorkspacePage'
 import { WorkspacesPage } from './pages/WorkspacesPage'
@@ -24,6 +25,14 @@ function RequireUser({ children }: { children: ReactNode }) {
 
 function Header() {
   const { user, logout } = useAuth()
+  const navigate = useNavigate()
+
+  function leaveDemo() {
+    if (window.confirm("Leave the demo? You can't come back to this one, but you can start another.")) {
+      navigate('/demo', { state: { leave: true } satisfies DemoPageState })
+    }
+  }
+
   return (
     <header className="border-b border-slate-200 bg-white">
       <div className="flex items-center justify-between px-4 py-3">
@@ -32,7 +41,11 @@ function Header() {
           {user ? (
             <>
               <span className="text-slate-600">{user.displayName}</span>
-              <button onClick={() => void logout()} className="rounded border border-slate-300 px-3 py-1">Sign out</button>
+              {user.demo ? (
+                <button onClick={leaveDemo} className="rounded border border-slate-300 px-3 py-1">Leave demo</button>
+              ) : (
+                <button onClick={() => void logout()} className="rounded border border-slate-300 px-3 py-1">Sign out</button>
+              )}
             </>
           ) : (
             <Link to="/login" className="rounded border border-slate-300 px-3 py-1">Sign in</Link>
@@ -52,6 +65,7 @@ export default function App() {
           <main className="px-4">
             <Routes>
               <Route path="/" element={<RequireUser><WorkspacesPage /></RequireUser>} />
+              <Route path="/demo" element={<DemoPage />} />
               <Route path="/join" element={<RequireUser><JoinPage /></RequireUser>} />
               <Route path="/w/:workspaceId" element={<RequireUser><WorkspacePage /></RequireUser>} />
               <Route path="/w/:workspaceId/c/:conversationId" element={<RequireUser><WorkspacePage /></RequireUser>} />

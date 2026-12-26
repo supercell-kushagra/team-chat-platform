@@ -38,11 +38,12 @@ type Props = {
   outbox: Outbox
   members: Member[]
   isOwner: boolean
+  canAttach: boolean
   onChanged: () => void
   onRead: (conversationId: string, seq: number) => void
 }
 
-export function ConversationView({ conversationId, live, outbox, members, isOwner, onChanged, onRead }: Props) {
+export function ConversationView({ conversationId, live, outbox, members, isOwner, canAttach, onChanged, onRead }: Props) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [conversation, setConversation] = useState<Conversation | null>(null)
@@ -441,9 +442,11 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
               e.target.value = '' // so that choosing the same file again is noticed
             }}
           />
-          <button type="button" className="rounded border border-slate-300 px-3 py-2" aria-label="Attach files" onClick={() => fileInput.current?.click()}>
-            Attach
-          </button>
+          {canAttach && (
+            <button type="button" className="rounded border border-slate-300 px-3 py-2" aria-label="Attach files" onClick={() => fileInput.current?.click()}>
+              Attach
+            </button>
+          )}
           <input
             className="flex-1 rounded border border-slate-300 px-3 py-2"
             placeholder={`Message ${conversationLabel(conversation)}`}

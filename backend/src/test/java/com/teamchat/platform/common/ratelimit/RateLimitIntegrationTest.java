@@ -153,6 +153,77 @@ class RateLimitIntegrationTest {
                 """.formatted(UUID.randomUUID());
     }
 
+    /** The limits of the public demo (ARCHITECTURE §19). */
+    @Test
+    void demoAccountsMayWriteLess() throws Exception {
+        TestUser visitor = a.api().from("198.51.100.90").startDemo();
+        UUID general = a.api().generalChannel(visitor, a.api().demoWorkspace(visitor));
+
+        long started = System.nanoTime();
+        UUID message = TestApi.readId(a.api().send(visitor, general, UUID.randomUUID(), "v0")
+                .andExpect(status().isCreated()), "$.id");
+        int written = 1;
+        int status = 200;
+        while (written < 20 && status < 300) { // every other one is an edit
+            status = (written % 2 == 0
+                    ? a.api().send(visitor, general, UUID.randomUUID(), "hi")
+                    : b.api().patch(visitor, "/api/conversations/{c}/messages/{m}", "{\"body\": \"v" + written + "\"}",
+                            general, message)).andReturn().getResponse().getStatus();
+            written += status < 300 ? 1 : 0;
+        }
+        assertThat(status).isEqualTo(429);
+        int refilled = (int) Duration.ofNanos(System.nanoTime() - started).toSeconds() / 2 + 1;
+        assertThat(written).isBetween(5, 5 + refilled);
+    }
+
+    @Test
+    void demoAccountsHaveADailyLimitToo() throws Exception {
+        TestUser visitor = a.api().from("198.51.100.90").startDemo();
+        UUID general = a.api().generalChannel(visitor, a.api().demoWorkspace(visitor));
+        a.api().send(visitor, general, UUID.randomUUID(), "one").andExpect(status().isCreated());
+        // The other limit lets nobody write 300 messages in a test, so most of them are only counted.
+        RateLimiter limiter = b.context().getBean(RateLimiter.class);
+        for (int i = 1; i < 300; i++) {
+            limiter.check(RateLimit.DEMO_MESSAGES_A_DAY, visitor.id().toString());
+        }
+        String retryAfter = b.api().send(visitor, general, UUID.randomUUID(), "one too many")
+                .andExpect(status().isTooManyRequests()).andReturn().getResponse().getHeader("Retry-After");
+        assertThat(Integer.parseInt(retryAfter)).isGreaterThan(60);
+    }
+
+    @Test
+    void oneAddressStartsTenDemosADayAndAVisitorCreatesTwentyLinks() throws Exception {
+        String address = "198.51.100.91";
+        TestUser visitor = null;
+        for (int i = 0; i < 10; i++) {
+            visitor = (i % 2 == 0 ? a : b).api().from(address).startDemo();
+        }
+        a.api().from(address).post(null, "/api/demo", null)
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        // Coming back to the demo you have is not another start.
+        a.api().from(address).post(visitor, "/api/demo", null).andExpect(status().isOk());
+        a.api().from("198.51.100.92").startDemo();
+
+        for (int i = 0; i < 20; i++) {
+            (i % 2 == 0 ? a : b).api().post(visitor, "/api/demo/link", null).andExpect(status().isCreated());
+        }
+        a.api().post(visitor, "/api/demo/link", null).andExpect(status().isTooManyRequests());
+    }
+
+    @Test
+    void joiningADemoCountsAsSigningIn() throws Exception {
+        String address = "198.51.100.93";
+        long started = System.nanoTime();
+        int tried = 0;
+        while (tried < 100 && (tried % 2 == 0 ? a : b).api().from(address).post(null, "/api/demo/join", """
+                {"token": "guess-%d"}
+                """.formatted(tried)).andReturn().getResponse().getStatus() == 404) {
+            tried++;
+        }
+        int refilled = (int) Duration.ofNanos(System.nanoTime() - started).toSeconds() / 2 + 1;
+        assertThat(tried).isBetween(30, 30 + refilled);
+    }
+
     @Test
     void uploadsAndSearchesAreLimited() throws Exception {
         TestUser asha = a.api().signUp("Asha");

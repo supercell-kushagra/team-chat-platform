@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
+import com.teamchat.platform.common.web.ForbiddenException;
 import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 import com.teamchat.platform.workspace.WorkspaceRepository.MyWorkspaceRow;
@@ -34,9 +35,10 @@ class WorkspaceController {
     record CreateWorkspaceRequest(@NotBlank @Size(max = 80) @StorableText String name) {
     }
 
-    record WorkspaceResponse(UUID id, String name, WorkspaceRole role, Instant createdAt) {
+    /** {@code demo}: a visitor's sample workspace, where some features are off (PRD 3.10). */
+    record WorkspaceResponse(UUID id, String name, WorkspaceRole role, boolean demo, Instant createdAt) {
         static WorkspaceResponse of(MyWorkspaceRow row) {
-            return new WorkspaceResponse(row.id(), row.name(), row.role(), row.createdAt());
+            return new WorkspaceResponse(row.id(), row.name(), row.role(), row.demo(), row.createdAt());
         }
     }
 
@@ -60,6 +62,9 @@ class WorkspaceController {
     @ResponseStatus(HttpStatus.CREATED)
     WorkspaceResponse create(@AuthenticationPrincipal AuthenticatedUser user,
                              @Valid @RequestBody CreateWorkspaceRequest request) {
+        if (user.demo()) {
+            throw new ForbiddenException("Demo accounts can't create workspaces");
+        }
         rateLimiter.check(RateLimit.CREATE_WORKSPACE, user.id().toString());
         return WorkspaceResponse.of(workspaces.create(user.id(), request.name()));
     }

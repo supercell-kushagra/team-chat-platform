@@ -8,12 +8,14 @@ import com.teamchat.platform.common.ratelimit.RateLimit;
 import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.common.web.StorableText;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
+import com.teamchat.platform.messaging.api.MessageSent;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -58,10 +60,12 @@ class MessageController {
 
     private final MessageService messages;
     private final RateLimiter rateLimiter;
+    private final ApplicationEventPublisher events;
 
-    MessageController(MessageService messages, RateLimiter rateLimiter) {
+    MessageController(MessageService messages, RateLimiter rateLimiter, ApplicationEventPublisher events) {
         this.messages = messages;
         this.rateLimiter = rateLimiter;
+        this.events = events;
     }
 
     /** 201 when stored now; 200 when this is a retry of a message already stored. Same body either way. */
@@ -69,11 +73,25 @@ class MessageController {
     ResponseEntity<MessageView> send(@AuthenticationPrincipal AuthenticatedUser user,
                                          @PathVariable UUID conversationId,
                                          @Valid @RequestBody SendRequest request) {
-        rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
+        checkRate(user);
         var result = messages.send(conversationId, user.id(), request.clientMessageId(), request.body(),
                 request.attachmentIds());
+        if (result.created()) {
+            events.publishEvent(new MessageSent(user, conversationId));
+        }
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .body(result.message());
+    }
+
+    /** Demo accounts, which anyone gets without signing up, may write less (PRD 3.10). */
+    private void checkRate(AuthenticatedUser user) {
+        String subject = user.id().toString();
+        if (user.demo()) {
+            rateLimiter.check(RateLimit.DEMO_MESSAGE, subject);
+            rateLimiter.check(RateLimit.DEMO_MESSAGES_A_DAY, subject);
+        } else {
+            rateLimiter.check(RateLimit.MESSAGE, subject);
+        }
     }
 
     @GetMapping
@@ -100,7 +118,7 @@ class MessageController {
     @PatchMapping("/{messageId}")
     MessageView edit(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID conversationId,
                          @PathVariable UUID messageId, @Valid @RequestBody EditRequest request) {
-        rateLimiter.check(RateLimit.MESSAGE, user.id().toString());
+        checkRate(user);
         return messages.edit(conversationId, messageId, user.id(), request.body());
     }
 

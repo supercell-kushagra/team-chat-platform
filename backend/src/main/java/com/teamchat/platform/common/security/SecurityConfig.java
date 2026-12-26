@@ -4,6 +4,7 @@ import jakarta.servlet.DispatcherType;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
@@ -45,6 +46,8 @@ public class SecurityConfig {
                 // (project 1, handbook Bug 2).
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/csrf").permitAll()
+                // Both sign the visitor in, as a demo account.
+                .requestMatchers(HttpMethod.POST, "/api/demo", "/api/demo/join").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()
                 .requestMatchers("/api/**").authenticated()
                 // The WebSocket handshake is a GET carrying the session cookie. Its origin and

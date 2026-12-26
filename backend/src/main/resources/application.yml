@@ -34,8 +34,9 @@ spring:
   task:
     scheduling:
       pool:
-        # More than one, so that deleting old files can't delay the WebSocket heartbeats.
-        size: 3
+        # One for each scheduled job, so that none of them (deleting old files, for example) can delay
+        # the WebSocket heartbeats.
+        size: 6
 
 chat:
   files:

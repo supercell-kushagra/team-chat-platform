@@ -16,6 +16,7 @@ import com.teamchat.platform.identity.api.UserSummary;
 import com.teamchat.platform.realtime.api.FrameTypes;
 import com.teamchat.platform.realtime.api.LiveEvents;
 import com.teamchat.platform.workspace.WorkspaceRepository.MyWorkspaceRow;
+import com.teamchat.platform.workspace.api.MemberJoined;
 import com.teamchat.platform.workspace.api.MemberRemoved;
 import com.teamchat.platform.workspace.api.WorkspaceCreated;
 import com.teamchat.platform.workspace.api.WorkspaceMembership;
@@ -56,23 +57,40 @@ class WorkspaceService implements WorkspaceMembership {
         this.clock = clock;
     }
 
-    /**
-     * Creates the workspace, makes the creator its owner, and (through {@link WorkspaceCreated})
-     * creates #general, all in one transaction. One person can own at most {@link #MAX_OWNED} (PRD 3.2).
-     */
+    /** One person can own at most {@link #MAX_OWNED} (PRD 3.2). */
     @Transactional
     MyWorkspaceRow create(UUID ownerId, String name) {
         workspaces.lockOwner(ownerId);
         if (workspaces.countOwned(ownerId) >= MAX_OWNED) {
             throw new ConflictException("You can own at most " + MAX_OWNED + " workspaces");
         }
+        return insert(ownerId, name.strip(), false);
+    }
+
+    /**
+     * Creates the workspace, makes the creator its owner, and (through {@link WorkspaceCreated})
+     * creates #general, all in the caller's transaction.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    MyWorkspaceRow insert(UUID ownerId, String name, boolean demo) {
         Instant now = clock.instant();
         UUID id = UUID.randomUUID();
-        String trimmed = name.strip();
-        workspaces.insertWorkspace(id, trimmed, ownerId, now);
+        workspaces.insertWorkspace(id, name, ownerId, demo, now);
         workspaces.insertMember(id, ownerId, WorkspaceRole.OWNER, now);
         events.publishEvent(new WorkspaceCreated(id, ownerId, now));
-        return new MyWorkspaceRow(id, trimmed, WorkspaceRole.OWNER, now);
+        return new MyWorkspaceRow(id, name, WorkspaceRole.OWNER, demo, now);
+    }
+
+    /**
+     * Doing it twice is harmless: the insert is ON CONFLICT DO NOTHING, and {@link MemberJoined} is
+     * published only when a row was really inserted.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    void addMember(UUID workspaceId, UUID userId) {
+        Instant now = clock.instant();
+        if (workspaces.insertMember(workspaceId, userId, WorkspaceRole.MEMBER, now)) {
+            events.publishEvent(new MemberJoined(workspaceId, userId, now));
+        }
     }
 
     @Transactional(readOnly = true)
@@ -84,7 +102,7 @@ class WorkspaceService implements WorkspaceMembership {
     MyWorkspaceRow get(UUID workspaceId, UUID userId) {
         WorkspaceRole role = requireMember(workspaceId, userId);
         var workspace = workspaces.findWorkspace(workspaceId).orElseThrow(WorkspaceService::notFound);
-        return new MyWorkspaceRow(workspace.id(), workspace.name(), role, workspace.createdAt());
+        return new MyWorkspaceRow(workspace.id(), workspace.name(), role, workspace.demo(), workspace.createdAt());
     }
 
     @Transactional(readOnly = true)

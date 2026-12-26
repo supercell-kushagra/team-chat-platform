@@ -12,9 +12,10 @@ public and private channels, direct messages, and sending, editing and deleting 
 numbering and duplicate protection; live delivery over WebSocket with gap detection, catch-up after a
 disconnect and automatic reconnect; two app instances connected through Redis pub/sub, with failover;
 unread counts, typing indicators, online status, and rate limits shared by both instances; image and
-PDF attachments in an S3-compatible store with short-lived download links; and full-text search.
-The deployment is prepared
-([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet. The demo, metrics and load test are next.
+PDF attachments in an S3-compatible store with short-lived download links; and full-text search. Of
+step 7, the public demo is done: a private sample workspace for each visitor, with teammates who type
+and answer. Metrics and the load test are next. The deployment is prepared
+([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet.
 
 ## Stack
 
@@ -47,5 +48,5 @@ node infrastructure/failover-check.mjs
 
 ```bash
 cd backend && ./mvnw verify    # unit, integration (Testcontainers), real-server WebSocket and architecture tests
-cd frontend && npm test        # the client's ordering, sending and catch-up rules, and the conversation screen
+cd frontend && npm test        # the client's ordering, sending and catch-up rules, the conversation screen and the demo
 ```

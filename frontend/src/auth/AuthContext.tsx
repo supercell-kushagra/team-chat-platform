@@ -5,6 +5,8 @@ export type CurrentUser = {
   id: string
   email: string
   displayName: string
+  /** The account of a demo: gone after 24 hours, and there is no way to sign in to it again. */
+  demo: boolean
 }
 
 type AuthState = {
