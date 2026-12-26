@@ -306,6 +306,7 @@ Redis runs without persistence. A Redis restart loses only presence (rebuilt by 
 - The script returns "allowed" or "retry after N ms". The API returns `429` with a `Retry-After` header.
 - Why Redis and not in memory: with two instances, per-instance counters let a user send twice the limit by alternating instances. Drill in PRD 7 proves it.
 - Why a token bucket and not a fixed window: a fixed window ("10 per clock minute") lets 20 through around a window boundary. The bucket has no boundary.
+- **Per user:** 10 messages or edits per 10 seconds, 10 uploads and 30 searches per minute, 20 new channels per hour, 3 new workspaces and 20 invite links per day.
 - **Before sign-in** there is no user to count, so limits go by IP address: 5 sign-ins per minute per email and address, 30 per minute per address, 10 new accounts per hour per address. An IPv6 address counts as its /64 network. The address comes from the edge proxy, which discards whatever `X-Forwarded-For` the client sent. Emails and addresses are hashed before they reach Redis.
 - **If Redis is down:** messages are not blocked (PRD 5.1: sending must still work). Each instance falls back to an in-memory bucket, so limits are looser but still present, and a metric counts the fallbacks. Sign-in attempts use the same fallback.
 
@@ -388,7 +389,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
   - slow-client disconnect
 - **Two-instance test:** two application contexts in one test, on different ports, sharing the same containers. A message sent through instance A arrives on a socket connected to instance B. The rate limit holds across both.
 - **Failure tests:** Redis stopped mid-test (sending still works, live push resumes later); instance stopped (client catches up on the other).
-- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and for finding links; component tests of the conversation screen, and of the whole app for the demo.
+- **Frontend:** unit tests for the event-merging logic (buffer, gap, duplicate, reconnect) and the send queue, which is where client-side bugs would hide, and for finding links; component tests of the conversation screen, and of the whole app for the demo and for small screens.
 - Every guarantee in PRD 7 has its "break it" drill recorded in the study guide.
 
 ---
@@ -462,6 +463,8 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D30 | A virtual thread for every frame and close, and limits of 5 s per write and 512 KB waiting (§6, slow clients) | Approved (2026-12-26) |
 | D31 | Each demo visitor owns a private workspace; the teammates' actions are rows claimed with `SKIP LOCKED`; the demo hears about messages only after commit (§19) | Approved (2026-12-26) |
 | D32 | Demo limits as in §19 | Approved (2026-12-26) |
+| D33 | Below 768 px the list of conversations covers the chat, opened by a button. What arrives behind it stays unread | Approved (2026-12-26) |
+| D34 | 20 new channels per hour and user (§9) | Approved (2026-12-26) |
 
 ---
 
@@ -500,6 +503,7 @@ One visitor alone must see a chat that is alive, and strangers must never meet e
 |---|---|
 | Starting a demo | 10 a day per address, 200 at the same time in total |
 | Sending or editing | 5 per 10 seconds, and 300 a day per person |
+| Creating channels | 20 per hour, as for everyone |
 | Attachments, invite links, more workspaces, joining others | none |
 
 **The end.** Every 10 minutes each instance claims demos older than 24 hours and deletes each in its own transaction: the workspace with everything in it, then its accounts and their sign-in sessions. Open tabs are told `workspace.removed`.

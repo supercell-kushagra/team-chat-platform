@@ -25,7 +25,7 @@ record. Check with `dig +short A CHAT_DOMAIN`: it should print the server's IP.
 
 ```bash
 sudo mkdir -p /srv/team-chat && sudo chown deploy:deploy /srv/team-chat
-(umask 077; cat > /srv/team-chat/.env <<EOF
+(umask 077; set -C; cat > /srv/team-chat/.env <<EOF
 DB_PASSWORD=$(openssl rand -hex 24)
 FILES_ACCESS_KEY=GK$(openssl rand -hex 12)
 FILES_SECRET_KEY=$(openssl rand -hex 32)
@@ -34,8 +34,8 @@ EOF
 )
 ```
 
-The `FILES_` values are for Garage, the file store. Run this once only: running it again would replace
-the passwords of a database and file store that already exist.
+The `FILES_` values are for Garage, the file store. `set -C` refuses to overwrite the file: replacing it
+would lock the app out of a database and file store that already exist.
 
 PostgreSQL takes the password only when its data volume is first created. Changing it in `.env` later
 does not change it in the database.
@@ -57,16 +57,29 @@ Add this block to `infrastructure/edge/Caddyfile` in the marketplace repository:
 }
 ```
 
-On the server, **set the hostname before copying the new Caddyfile**. With `CHAT_HOST` unset the block
-has no address, Caddy refuses the whole file, and the marketplace goes down with it:
+On the server, **set the hostname before switching to the new Caddyfile**. With `CHAT_HOST` unset the
+block has no address, Caddy refuses the whole file, and the marketplace goes down with it:
 
 ```bash
-echo "CHAT_HOST=CHAT_DOMAIN" >> /srv/edge/.env
-cp /srv/edge/Caddyfile /srv/edge/Caddyfile.before-chat
-# copy the new Caddyfile to /srv/edge/ now, then check it before restarting:
+grep -q '^CHAT_HOST=' /srv/edge/.env || printf '\nCHAT_HOST=CHAT_DOMAIN\n' >> /srv/edge/.env
+```
+
+Copy the new file next to the live one, as `/srv/edge/Caddyfile.new`. Then look at what changes, and let
+Caddy check it:
+
+```bash
 cd /srv/edge
-docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
-docker compose up -d --force-recreate
+diff Caddyfile Caddyfile.new
+docker compose run --rm --no-deps -v ./Caddyfile.new:/tmp/Caddyfile:ro caddy \
+  caddy validate --config /tmp/Caddyfile --adapter caddyfile
+```
+
+Only if that is fine, switch, and keep the old file for the way back:
+
+```bash
+[ -e Caddyfile.before-chat ] || cp Caddyfile Caddyfile.before-chat
+cp Caddyfile.new Caddyfile && docker compose up -d --force-recreate
+# the way back: cp Caddyfile.before-chat Caddyfile && docker compose up -d --force-recreate
 ```
 
 The marketplace is unreachable for a second or two during the restart. Until the first deployment
@@ -74,10 +87,12 @@ The marketplace is unreachable for a second or two during the restart. Until the
 
 ### 4. A deploy key for this repository (on your computer)
 
+`YOUR_KEY` is the key you sign in to the server with.
+
 ```bash
-ssh-keygen -t ed25519 -N "" -C "github-actions-team-chat" -f ~/.ssh/team-chat-deploy
-ssh-copy-id -i ~/.ssh/team-chat-deploy.pub deploy@SERVER_IP
-ssh-keyscan -t ed25519 SERVER_IP > /tmp/known_hosts_entry
+[ -e ~/.ssh/team-chat-deploy ] || ssh-keygen -t ed25519 -N "" -C "github-actions-team-chat" -f ~/.ssh/team-chat-deploy
+ssh -i YOUR_KEY deploy@SERVER_IP 'read -r k; f=~/.ssh/authorized_keys; grep -qxF "$k" $f || printf "\n%s\n" "$k" >> $f' < ~/.ssh/team-chat-deploy.pub
+ssh -i ~/.ssh/team-chat-deploy -o IdentitiesOnly=yes -o BatchMode=yes deploy@SERVER_IP 'echo KEY OK'
 ```
 
 ### 5. GitHub settings
@@ -86,10 +101,16 @@ ssh-keyscan -t ed25519 SERVER_IP > /tmp/known_hosts_entry
 gh api -X PUT repos/{owner}/{repo}/environments/production
 gh secret set DEPLOY_HOST        --env production --body SERVER_IP
 gh secret set DEPLOY_SSH_KEY     --env production < ~/.ssh/team-chat-deploy
-gh secret set DEPLOY_KNOWN_HOSTS --env production < /tmp/known_hosts_entry
+ssh-keygen -F SERVER_IP | grep ' ssh-ed25519 ' | gh secret set DEPLOY_KNOWN_HOSTS --env production
 gh variable set PUBLIC_HOST      --env production --body CHAT_DOMAIN
 gh variable set DEPLOY_ENABLED   --body true      # last: this turns deployment on
 ```
+
+The third secret is the server's fingerprint, taken from the computer that already knows the server, not
+asked for over the network now. If `ssh-keygen -F` prints no `ssh-ed25519` line, sign in once and compare
+the fingerprint first.
+
+The first deployment can be a repeat of the last run on `main`: `gh run rerun RUN_ID`.
 
 `DEPLOY_ENABLED` is a repository variable, not an environment one. Delete it, or set it to anything else,
 to stop deployments while CI keeps running.

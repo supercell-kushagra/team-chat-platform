@@ -270,6 +270,71 @@ describe('a workspace', () => {
     expect(sockets).toHaveLength(1)
   })
 
+  describe('on a small screen', () => {
+    const list = () => screen.getByRole('button', { name: /Channels|Close/ })
+    const isOpen = () => list().getAttribute('aria-expanded') === 'true'
+    const read = (id: string) => made(`POST /api/conversations/${id}/read`)
+    const arrives = (conversationId: string, seq: number) =>
+      push({
+        type: 'message',
+        data: {
+          id: `${conversationId}-${seq}`, conversationId, seq, changeSeq: seq, senderId: 'bob', clientMessageId: `c-${seq}`,
+          body: `number ${seq}`, deleted: false, createdAt: '2026-12-26T09:30:00Z', editedAt: null,
+        },
+      })
+    let grow: () => void
+
+    beforeEach(async () => {
+      grow = () => {}
+      vi.stubGlobal('matchMedia', () => ({
+        addEventListener: (_: string, listener: () => void) => (grow = listener),
+        removeEventListener: () => (grow = () => {}),
+      }))
+      instead['POST /api/conversations/general/read'] = () => json(200, { lastReadSeq: 1 })
+      signedIn = asha
+      open('/w/w1/c/general')
+      await atWork()
+    })
+
+    it('shows the list on request, until something in it is chosen', async () => {
+      expect(isOpen()).toBe(false)
+      fireEvent.click(list())
+      expect(isOpen()).toBe(true)
+      fireEvent.click(screen.getByText('Direct messages')) // not something to choose
+      expect(isOpen()).toBe(true)
+      fireEvent.click(screen.getByRole('link', { name: '#launch' }))
+      expect(isOpen()).toBe(false)
+      await screen.findByRole('heading', { name: '#launch' })
+
+      fireEvent.click(list())
+      fireEvent.click(list())
+      expect(isOpen()).toBe(false)
+    })
+
+    it('does not take a message for read while the list covers it', async () => {
+      fireEvent.click(list())
+      arrives('general', 1)
+      within(screen.getByRole('link', { name: /#general/ })).getByLabelText('1 unread')
+      await new Promise((resolve) => setTimeout(resolve, 500)) // longer than reading takes to be reported
+      expect(read('general')).toBe(0)
+      fireEvent.click(list())
+      await waitFor(() => expect(read('general')).toBe(1))
+    })
+
+    it('says on the button how much is unread in the list', () => {
+      arrives('launch', 1)
+      arrives('launch', 2)
+      arrives('general', 1) // open, so it is being read
+      within(list()).getByLabelText('2 unread')
+    })
+
+    it('covers nothing once the window is wide enough for both', async () => {
+      fireEvent.click(list())
+      act(() => grow())
+      expect(isOpen()).toBe(false)
+    })
+  })
+
   it('says so when someone was removed from it', async () => {
     signedIn = asha
     open('/w/w1')

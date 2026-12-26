@@ -3,6 +3,8 @@ package com.teamchat.platform.conversation;
 import java.util.List;
 import java.util.UUID;
 
+import com.teamchat.platform.common.ratelimit.RateLimit;
+import com.teamchat.platform.common.ratelimit.RateLimiter;
 import com.teamchat.platform.conversation.ConversationService.ConversationView;
 import com.teamchat.platform.identity.api.AuthenticatedUser;
 import com.teamchat.platform.identity.api.UserSummary;
@@ -39,9 +41,11 @@ class ConversationController {
     }
 
     private final ConversationService conversations;
+    private final RateLimiter rateLimiter;
 
-    ConversationController(ConversationService conversations) {
+    ConversationController(ConversationService conversations, RateLimiter rateLimiter) {
         this.conversations = conversations;
+        this.rateLimiter = rateLimiter;
     }
 
     @GetMapping("/api/workspaces/{workspaceId}/conversations")
@@ -58,6 +62,7 @@ class ConversationController {
     @ResponseStatus(HttpStatus.CREATED)
     ConversationView createChannel(@AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID workspaceId,
                                    @Valid @RequestBody CreateChannelRequest request) {
+        rateLimiter.check(RateLimit.CREATE_CHANNEL, user.id().toString());
         return conversations.createChannel(workspaceId, user.id(), request.name(), request.privateChannel());
     }
 

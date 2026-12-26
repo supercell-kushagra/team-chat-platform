@@ -26,6 +26,8 @@ public enum RateLimit {
     SIGN_UP(10, Duration.ofHours(1)),
     /** Creating a workspace, per user. */
     CREATE_WORKSPACE(3, Duration.ofDays(1)),
+    /** Creating a channel, per user. */
+    CREATE_CHANNEL(20, Duration.ofHours(1)),
     /** Creating an invite link, or a demo's link for a second browser, per user. */
     CREATE_INVITE(20, Duration.ofDays(1)),
     /** Starting a demo, from one address. */

@@ -38,12 +38,12 @@ export function ChannelsPanel({ workspaceId, isOwner, onChanged }: { workspaceId
   }
 
   return (
-    <div className="max-w-xl p-6">
+    <div className="max-w-xl p-4 md:p-6">
       <h2 className="mb-3 text-lg font-semibold">Channels</h2>
       <ul className="divide-y divide-slate-200 rounded border border-slate-200 bg-white">
         {channels.map((c) => (
-          <li key={c.id} className="flex items-center justify-between px-4 py-2">
-            <span>
+          <li key={c.id} className="flex items-center justify-between gap-4 px-4 py-2">
+            <span className="min-w-0 break-words">
               #{c.name}
               {c.privateChannel && <span className="ml-2 text-xs text-slate-500">private</span>}
               {c.archived && <span className="ml-2 text-xs text-amber-700">archived</span>}
@@ -62,7 +62,7 @@ export function ChannelsPanel({ workspaceId, isOwner, onChanged }: { workspaceId
           <h3 className="mb-2 font-semibold">New channel</h3>
           <div className="flex gap-2">
             <input
-              className="flex-1 rounded border border-slate-300 px-3 py-2"
+              className="min-w-0 flex-1 rounded border border-slate-300 px-3 py-2"
               placeholder="e.g. design-reviews"
               value={name}
               maxLength={41}
@@ -119,20 +119,20 @@ export function MembersPanel({ workspaceId, members, online, currentUserId, isOw
   }
 
   return (
-    <div className="max-w-xl p-6">
+    <div className="max-w-xl p-4 md:p-6">
       <h2 className="mb-3 text-lg font-semibold">Members</h2>
       {error && <p className="mb-2 text-sm text-red-700">{error}</p>}
       <ul className="divide-y divide-slate-200 rounded border border-slate-200 bg-white">
         {members.map((m) => (
-          <li key={m.userId} className="flex items-center justify-between px-4 py-2">
-            <span>
+          <li key={m.userId} className="flex items-center justify-between gap-4 px-4 py-2">
+            <span className="min-w-0 break-words">
               <OnlineDot online={online.has(m.userId)} />
               {m.displayName}
               {m.userId === currentUserId && <span className="ml-1 text-slate-500">(you)</span>}
               {m.role === 'OWNER' && <span className="ml-2 text-xs text-slate-500">owner</span>}
             </span>
             {m.userId !== currentUserId && (
-              <span className="flex gap-3 text-sm">
+              <span className="flex shrink-0 gap-3 text-sm">
                 <button className="text-blue-700" onClick={() => onOpenDm(m.userId)}>Message</button>
                 {isOwner && <button className="text-red-700" onClick={() => void remove(m)}>Remove</button>}
               </span>
@@ -171,7 +171,7 @@ export function InvitesPanel({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <div className="max-w-xl p-6">
+    <div className="max-w-xl p-4 md:p-6">
       <h2 className="mb-1 text-lg font-semibold">Invite people</h2>
       <p className="mb-3 text-sm text-slate-600">An invite link works for 7 days, for anyone who has it, until you revoke it.</p>
       <button className="rounded bg-slate-900 px-4 py-2 text-white" onClick={() => void create()}>Create invite link</button>
@@ -180,7 +180,7 @@ export function InvitesPanel({ workspaceId }: { workspaceId: string }) {
         <div className="mt-3 rounded border border-green-200 bg-green-50 p-3 text-sm">
           <p className="mb-1">Copy this link now. It is shown only once.</p>
           <div className="flex gap-2">
-            <input readOnly className="flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-xs" value={newLink} />
+            <input readOnly className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-xs" value={newLink} />
             <button className="text-blue-700" onClick={() => void navigator.clipboard.writeText(newLink)}>Copy</button>
           </div>
         </div>
@@ -191,7 +191,7 @@ export function InvitesPanel({ workspaceId }: { workspaceId: string }) {
       ) : (
         <ul className="divide-y divide-slate-200 rounded border border-slate-200 bg-white text-sm">
           {invites.map((i) => (
-            <li key={i.id} className="flex items-center justify-between px-4 py-2">
+            <li key={i.id} className="flex items-center justify-between gap-4 px-4 py-2">
               <span>Created {new Date(i.createdAt).toLocaleString()} · expires {new Date(i.expiresAt).toLocaleDateString()}</span>
               <button className="text-red-700" onClick={() => void revoke(i.id)}>Revoke</button>
             </li>

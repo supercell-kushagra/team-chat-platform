@@ -1,5 +1,8 @@
 # Team Chat
 
+**[Try the live demo](https://chat.kushagrarawat.dev/demo)**: one click, no account. You get a private sample workspace that is
+deleted after 24 hours.
+
 A real-time team chat: workspaces, public and private channels, direct messages, live delivery,
 typing indicators, online status, unread counts, attachments and search.
 
@@ -14,8 +17,8 @@ disconnect and automatic reconnect; two app instances connected through Redis pu
 unread counts, typing indicators, online status, and rate limits shared by both instances; image and
 PDF attachments in an S3-compatible store with short-lived download links; and full-text search. Of
 step 7, the public demo is done: a private sample workspace for each visitor, with teammates who type
-and answer. Metrics and the load test are next. The deployment is prepared
-([runbook](docs/engineering/DEPLOYMENT.md)) but not live yet.
+and answer. It works on phones too. Metrics and the load test are next. Every push to `main` that
+passes the tests is deployed to a server ([runbook](docs/engineering/DEPLOYMENT.md)).
 
 ## Stack
 

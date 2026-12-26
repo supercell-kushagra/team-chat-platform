@@ -12,6 +12,9 @@ import { ChannelsPanel, InvitesPanel, MembersPanel, OnlineDot } from '../chat/Wo
 import { LiveSocket, type LiveStatus } from '../realtime/liveSocket'
 import type { DemoPageState } from './DemoPage'
 
+/** Tailwind's `md`: from here on there is room for the list and the chat side by side. */
+const WIDE = '(min-width: 48rem)'
+
 export function WorkspacePage() {
   const { workspaceId = '', conversationId, panel } = useParams()
   const { user, refresh: refreshUser } = useAuth()
@@ -24,6 +27,8 @@ export function WorkspacePage() {
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('connecting')
   const [unread, setUnread] = useState<Map<string, number>>(new Map())
   const [online, setOnline] = useState<ReadonlySet<string>>(new Set())
+  /** On a small screen the list of conversations covers the chat, and is open only on request. */
+  const [listOpen, setListOpen] = useState(false)
   const sidebarIds = useRef(new Set<string>())
   const memberIds = useRef(new Set<string>())
   /** Presence changes heard since the online list was last requested. */
@@ -144,6 +149,15 @@ export function WorkspacePage() {
     }
   }, [live, refresh, loadPresence, tracker, outboxes])
 
+  // A window that grows, e.g. a tablet being turned, shows both again: then nothing is covered any more.
+  useEffect(() => {
+    if (!listOpen) return
+    const wide = window.matchMedia(WIDE)
+    const close = () => setListOpen(false)
+    wide.addEventListener('change', close)
+    return () => wide.removeEventListener('change', close)
+  }, [listOpen])
+
   if (removed && inDemo) {
     const state: DemoPageState = { notice: 'That demo has ended, or you were removed from it.' }
     return <Navigate to="/demo" replace state={state} />
@@ -168,6 +182,11 @@ export function WorkspacePage() {
   const channels = sidebar.filter((c) => c.kind === 'CHANNEL')
   const dms = sidebar.filter((c) => c.kind === 'DM')
 
+  const unreadOf = (c: Conversation) => (c.id === conversationId && !listOpen ? 0 : (unread.get(c.id) ?? 0))
+  const unreadInList = sidebar.reduce((sum, c) => sum + unreadOf(c), 0)
+
+  const liveText = liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'
+
   async function openDm(userId: string) {
     const dm = await chat.openDm(workspaceId, userId)
     await refresh()
@@ -182,7 +201,7 @@ export function WorkspacePage() {
 
   const conversationLink = (c: Conversation) => {
     const active = c.id === conversationId
-    const count = active ? 0 : (unread.get(c.id) ?? 0)
+    const count = unreadOf(c)
     return (
       <Link
         key={c.id}
@@ -191,23 +210,30 @@ export function WorkspacePage() {
       >
         {c.otherUser && <OnlineDot online={online.has(c.otherUser.id)} />}
         <span className="min-w-0 flex-1 truncate">{conversationLabel(c)}</span>
-        {count > 0 && (
-          <span className="ml-2 rounded-full bg-blue-600 px-2 text-xs" aria-label={`${count > 99 ? 'over 99' : count} unread`}>
-            {count > 99 ? '99+' : count}
-          </span>
-        )}
+        <UnreadBadge count={count} />
       </Link>
     )
   }
 
   return (
-    <div className="-mx-4 flex h-[calc(100vh-57px)] flex-col">
+    <div className="-mx-4 flex h-[calc(100dvh-57px)] flex-col">
       {workspace.demo && <DemoBanner />}
-      <div className="flex min-h-0 flex-1">
-        <nav className="w-60 shrink-0 overflow-y-auto bg-slate-900 p-3">
+      <div className="flex items-center gap-3 bg-slate-900 px-3 py-2 text-sm text-white md:hidden">
+        <button className="flex shrink-0 items-center rounded border border-slate-600 px-3 py-1" aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
+          {listOpen ? '✕ Close' : '☰ Channels'}
+          {!listOpen && <UnreadBadge count={unreadInList} />}
+        </button>
+        <span className="min-w-0 flex-1 truncate font-semibold">{workspace.name}</span>
+        {liveStatus !== 'live' && <span className="shrink-0 text-xs text-amber-400">{liveText}</span>}
+      </div>
+      <div className="relative flex min-h-0 flex-1">
+        <nav
+          className={`${listOpen ? 'absolute inset-0 z-20' : 'hidden'} overflow-y-auto bg-slate-900 p-3 md:static md:block md:w-60 md:shrink-0`}
+          onClick={(e) => (e.target as Element).closest('a') && setListOpen(false)}
+        >
           <Link to="/" className="block font-semibold text-white">{workspace.name}</Link>
           <p className={`mb-4 text-xs ${liveStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'}`}>
-            {liveStatus === 'live' ? '● Live' : liveStatus === 'connecting' ? '○ Connecting…' : '○ Reconnecting…'}
+            {liveText}
           </p>
           <div className="mb-4">{link(`/w/${workspaceId}/p/search`, 'Search', panel === 'search')}</div>
           <p className="mb-1 text-xs uppercase tracking-wide text-slate-400">Channels</p>
@@ -218,7 +244,8 @@ export function WorkspacePage() {
           {link(`/w/${workspaceId}/p/members`, 'Members', panel === 'members')}
           {canInvite && link(`/w/${workspaceId}/p/invites`, 'Invite people', panel === 'invites')}
         </nav>
-        <div className="min-w-0 flex-1 bg-slate-50">
+        {/* Invisible, not gone: the chat keeps its place, and what is typed there. */}
+        <div className={`min-w-0 flex-1 overflow-y-auto bg-slate-50 ${listOpen ? 'invisible' : ''}`}>
           {conversationId ? (
             <ConversationView
               key={conversationId}
@@ -228,6 +255,7 @@ export function WorkspacePage() {
               members={members}
               isOwner={isOwner}
               canAttach={!workspace.demo}
+              covered={listOpen}
               onChanged={() => void refresh()}
               onRead={onRead}
             />
@@ -251,5 +279,14 @@ export function WorkspacePage() {
         </div>
       </div>
     </div>
+  )
+}
+
+function UnreadBadge({ count }: { count: number }) {
+  if (count === 0) return null
+  return (
+    <span className="ml-2 rounded-full bg-blue-600 px-2 text-xs" aria-label={`${count > 99 ? 'over 99' : count} unread`}>
+      {count > 99 ? '99+' : count}
+    </span>
   )
 }

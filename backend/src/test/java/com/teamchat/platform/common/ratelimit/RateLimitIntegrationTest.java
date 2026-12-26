@@ -125,6 +125,28 @@ class RateLimitIntegrationTest {
     }
 
     @Test
+    void aUserCreatesTwentyChannelsAnHourInARealWorkspaceAndInADemo() throws Exception {
+        TestUser asha = a.api().signUp("Asha");
+        createChannelsUntilRefused(asha, a.api().createWorkspace(asha, "Acme"));
+        TestUser visitor = a.api().from("198.51.100.94").startDemo();
+        // The channels a demo starts with are not the visitor's doing.
+        createChannelsUntilRefused(visitor, a.api().demoWorkspace(visitor));
+    }
+
+    private static void createChannelsUntilRefused(TestUser user, UUID workspace) throws Exception {
+        for (int i = 0; i < 20; i++) {
+            (i % 2 == 0 ? a : b).api().post(user, "/api/workspaces/{w}/channels", channel(i), workspace)
+                    .andExpect(status().isCreated());
+        }
+        a.api().post(user, "/api/workspaces/{w}/channels", channel(20), workspace)
+                .andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+    }
+
+    private static String channel(int number) {
+        return "{\"name\": \"room-" + number + "\", \"privateChannel\": false}";
+    }
+
+    @Test
     void oneAddressCantTryManyEmailsNorCreateManyAccounts() throws Exception {
         String address = "198.51.100.77";
         long started = System.nanoTime();

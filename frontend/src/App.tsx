@@ -35,16 +35,16 @@ function Header() {
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="flex items-center justify-between px-4 py-3">
-        <Link to="/" className="text-base font-semibold">Team Chat</Link>
-        <div className="flex items-center gap-3 text-sm">
+      <div className="flex items-center justify-between gap-4 px-4 py-3">
+        <Link to="/" className="shrink-0 text-base font-semibold">Team Chat</Link>
+        <div className="flex min-w-0 items-center gap-3 text-sm">
           {user ? (
             <>
-              <span className="text-slate-600">{user.displayName}</span>
+              <span className="truncate text-slate-600">{user.displayName}</span>
               {user.demo ? (
-                <button onClick={leaveDemo} className="rounded border border-slate-300 px-3 py-1">Leave demo</button>
+                <button onClick={leaveDemo} className="shrink-0 rounded border border-slate-300 px-3 py-1">Leave demo</button>
               ) : (
-                <button onClick={() => void logout()} className="rounded border border-slate-300 px-3 py-1">Sign out</button>
+                <button onClick={() => void logout()} className="shrink-0 rounded border border-slate-300 px-3 py-1">Sign out</button>
               )}
             </>
           ) : (
@@ -60,7 +60,7 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <div className="min-h-screen bg-slate-50 text-slate-900">
+        <div className="min-h-dvh bg-slate-50 text-slate-900">
           <Header />
           <main className="px-4">
             <Routes>

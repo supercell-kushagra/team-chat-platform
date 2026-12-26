@@ -39,11 +39,13 @@ type Props = {
   members: Member[]
   isOwner: boolean
   canAttach: boolean
+  /** Something lies over it, so that nobody sees what arrives. */
+  covered: boolean
   onChanged: () => void
   onRead: (conversationId: string, seq: number) => void
 }
 
-export function ConversationView({ conversationId, live, outbox, members, isOwner, canAttach, onChanged, onRead }: Props) {
+export function ConversationView({ conversationId, live, outbox, members, isOwner, canAttach, covered, onChanged, onRead }: Props) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [conversation, setConversation] = useState<Conversation | null>(null)
@@ -165,10 +167,10 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
     bottomRef.current?.scrollIntoView({ block: 'end' })
   }, [lastSeq, pending.length])
 
-  // Read means shown on a visible tab: a background tab must not clear the count (PRD 3.7).
+  // Read means shown: a background tab, or a covered chat, must not clear the count (PRD 3.7).
   const joined = conversation?.joined === true
   useEffect(() => {
-    if (!joined || lastSeq === undefined) return
+    if (!joined || covered || lastSeq === undefined) return
     let timer: number | undefined
     const markIfVisible = () => {
       if (document.visibilityState !== 'visible') return
@@ -184,7 +186,7 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', markIfVisible)
     }
-  }, [conversationId, joined, lastSeq, onRead])
+  }, [conversationId, joined, covered, lastSeq, onRead])
 
   async function loadOlder() {
     setError(null)
@@ -302,15 +304,15 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
 
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2">
-        <div>
-          <h2 className="font-semibold">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-slate-200 bg-white px-4 py-2">
+        <div className="min-w-0">
+          <h2 className="break-words font-semibold">
             {conversationLabel(conversation)}
             {conversation.privateChannel && <span className="ml-2 text-xs text-slate-500">private</span>}
             {readOnly && <span className="ml-2 text-xs text-amber-700">archived</span>}
           </h2>
         </div>
-        <div className="flex items-center gap-2 text-sm">
+        <div className="ml-auto flex items-center gap-2 text-sm">
           {isChannel && conversation.joined && !readOnly && (
             <AddPeople conversationId={conversationId} members={members} onAdded={() => void act(async () => {})} />
           )}
@@ -362,7 +364,7 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
                       <span className="text-sm font-semibold">{names.get(m.senderId) ?? 'Former member'}</span>
                       <span className="text-xs text-slate-400">{new Date(m.createdAt).toLocaleTimeString()}</span>
                       {(canEdit || canDelete) && !m.deleted && editing?.id !== m.id && (
-                        <span className="hidden gap-2 text-xs text-slate-500 group-hover:flex">
+                        <span className="hidden gap-2 text-xs text-slate-500 group-hover:flex touch:flex touch:gap-4">
                           {canEdit && <button onClick={() => setEditing({ id: m.id, body: m.body ?? '' })}>Edit</button>}
                           {canDelete && <button onClick={() => void deleteMessage(m)}>Delete</button>}
                         </span>
@@ -371,7 +373,8 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
                     {editing?.id === m.id ? (
                       <div className="mt-1 flex flex-wrap gap-2">
                         <input
-                          className="flex-1 rounded border border-slate-300 px-2 py-1 text-sm"
+                          // 16 px on a touch screen: iPhones zoom the page in on anything smaller.
+                          className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-sm touch:text-base"
                           aria-label="Edit message"
                           value={editing.body}
                           maxLength={4000}
@@ -448,7 +451,7 @@ export function ConversationView({ conversationId, live, outbox, members, isOwne
             </button>
           )}
           <input
-            className="flex-1 rounded border border-slate-300 px-3 py-2"
+            className="min-w-0 flex-1 rounded border border-slate-300 px-3 py-2"
             placeholder={`Message ${conversationLabel(conversation)}`}
             value={draft}
             maxLength={4000}
