@@ -18,5 +18,8 @@ WORKDIR /app
 COPY --from=build /workspace/app.jar app.jar
 USER app
 EXPOSE 8080
-# The heap is sized from the container's memory limit (see compose.prod.yaml), not the host's RAM.
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/app.jar"]
+# The C library otherwise keeps a memory pool per few threads. Under load that took 150 MB more.
+ENV MALLOC_ARENA_MAX=2
+# The heap is sized from the container's memory limit (see compose.prod.yaml), not the host's RAM. Only half
+# of it: with 1000 connections Java needs about 300 MB beside the heap (measured, load/README.md).
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=50", "-jar", "/app/app.jar"]

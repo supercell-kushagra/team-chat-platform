@@ -18,7 +18,7 @@ indicators, online status, and rate limits shared by both instances; image and P
 S3-compatible store with short-lived download links; and full-text search. Of step 7, the public demo is
 done: a private sample workspace for each visitor, with teammates who type and answer. It works on phones
 too. Prometheus and a Grafana dashboard show connections, messages, delivery times and errors of both
-instances. The load test is next. Every push to `main` that passes the tests is deployed to a server
+instances. A [load test](load/README.md) with k6 is ready to run against the server. Every push to `main` that passes the tests is deployed to a server
 ([runbook](docs/engineering/DEPLOYMENT.md)).
 
 ## Stack

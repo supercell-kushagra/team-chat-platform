@@ -17,3 +17,6 @@
 release.env
 
 .DS_Store
+
+# Sign-ins of the load test's accounts
+/load/accounts.json

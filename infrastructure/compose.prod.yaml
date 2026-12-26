@@ -40,7 +40,7 @@ x-app: &app
     start_period: 60s
   # Longer than Spring's 30 s limit for finishing requests, so Docker doesn't kill it half way.
   stop_grace_period: 40s
-  mem_limit: 640m
+  mem_limit: 768m
   logging: *logging
   networks: [internal]
 
@@ -157,7 +157,10 @@ services:
     image: ghcr.io/supercell-kushagra/team-chat-web:${IMAGE_TAG}
     restart: unless-stopped
     depends_on: [app-1, app-2]
-    mem_limit: 64m
+    environment:
+      # Go cleans up in time instead of running into the container's limit.
+      GOMEMLIMIT: 150MiB
+    mem_limit: 192m
     logging: *logging
     networks:
       internal:

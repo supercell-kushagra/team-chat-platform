@@ -371,7 +371,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 - **Readiness is offered on the main port too**, at the address it always had. A load balancer must ask the port that serves the users, since that one can be stuck while the management port still answers.
 - **Prometheus** (every 5 s, kept for 7 days or 512 MB) and **Grafana** with the dashboard stored as a file in the repository (`infrastructure/grafana`). Grafana is not public. It's reached through an SSH tunnel, has no accounts, and only shows. Both may use one CPU core at most, so watching can't slow the chat down. A test reads the dashboard file and checks that every metric in it exists.
 - **Logs:** one line per request (method, path, status, time, user ID) and one per connection opened or closed. Each request gets an ID, which stands in every line logged for it and goes back in `X-Request-Id`. Never message text, search words or anything else after the `?`. Docker keeps 50 MB per container.
-- **Load test (k6):** scripts live in the repository and run from the developer's laptop against the real server. Results are written into the handbook with the exact setup, so every resume number comes from there (PRD 6.4).
+- **Load test (k6):** scripts live in the repository (`load/`) and run from the developer's laptop against the real server. The accounts are created inside the server's private network, so the limits per address stay on for everybody. Results are written into the handbook with the exact setup, so every resume number comes from there (PRD 6.4).
 
 ---
 
@@ -406,17 +406,17 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
 
 - Same server as project 1, own directory `/srv/team-chat`, own Docker network, own PostgreSQL container. Only the edge Caddy publishes ports.
 - The edge Caddyfile (kept in project 1's repository) gets a block for `chat.kushagrarawat.dev`. DNS needs one `A` record for `chat` (done by the developer at Porkbun).
-- Memory limits (about 2.4 GB in total; 6.2 GB was free on 2026-12-23):
+- Memory limits (about 2.8 GB in total; 6.2 GB was free on 2026-12-23):
 
   | Container | Limit |
   |---|---|
-  | app-1, app-2 | 640 MB each |
+  | app-1, app-2 | 768 MB each |
   | PostgreSQL | 384 MB |
   | Prometheus | 256 MB |
   | Grafana | 256 MB |
   | Redis | 128 MB |
   | object store | 128 MB |
-  | web | 64 MB |
+  | web | 192 MB |
 
 - **CI/CD** as in project 1: tests on every push; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
 - **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy. Old and new versions share the database meanwhile, so every migration must work with the previous version's code.
@@ -468,6 +468,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D33 | Below 768 px the list of conversations covers the chat, opened by a button. What arrives behind it stays unread | Approved (2026-12-26) |
 | D34 | 20 new channels per hour and user (§9) | Approved (2026-12-26) |
 | D35 | Grafana 12.4, not 13: with 192 MB, version 13 never finished starting and used all cores (measured) | 2026-12-26 |
+| D36 | App containers get 768 MB, half of it for the Java heap, and `MALLOC_ARENA_MAX=2`; the web container 192 MB. With 1000 connections the earlier 640 MB and 64 MB were used up (measured locally) | 2026-12-26 |
 
 ---
 
