@@ -28,6 +28,7 @@ const delivery = new Trend('time_to_deliver', true)
 const failed = new Rate('sends_failed')
 const received = new Counter('messages_received')
 const missed = new Counter('missed')
+const loadedInstead = new Counter('loaded_instead')
 
 /** A message says when it was sent. Everybody here reads the same clock, that of this computer. */
 const text = () => `Load test message, sent at ${Date.now()}`
@@ -46,6 +47,7 @@ export default function () {
       headers: { Cookie: `SESSION=${me.session}`, Origin: BASE },
     })
     const numbers = new Set()
+    let loaded = new Set()
     let ready = false
     let timer
 
@@ -58,12 +60,20 @@ export default function () {
         ready = true
         connected.add(1)
         connecting.add(now - opened)
+        load()
         if (writes) setTimeout(write, Math.random() * EVERY * 1000)
       } else if (frame.type === 'message' && frame.data.conversationId === me.channel) {
         numbers.add(frame.data.seq)
         received.add(1)
         delivery.add(now - sentAt(frame.data.body))
       }
+    }
+
+    // As the app does: once the connection is ready, load the latest messages.
+    async function load() {
+      const response = await http.asyncRequest('GET', `${BASE}/api/conversations/${me.channel}/messages`, null,
+        { headers: { Cookie: `SESSION=${me.session}` }, tags: { name: 'load' } })
+      if (response.status === 200) loaded = new Set(response.json().messages.map((m) => m.seq))
     }
 
     async function write() {
@@ -81,7 +91,11 @@ export default function () {
       finished = true
       clearTimeout(timer)
       // Numbers have no gaps, so a hole between the first and the last one is a message that wasn't pushed.
-      if (numbers.size) missed.add(Math.max(...numbers) - Math.min(...numbers) + 1 - numbers.size)
+      // Two messages may overtake each other while somebody connects: the later one goes out just before,
+      // the earlier one just after. The load above has the later one, so only the other holes are losses.
+      for (let n = Math.min(...numbers); n < Math.max(...numbers); n++) {
+        if (!numbers.has(n)) (loaded.has(n) ? loadedInstead : missed).add(1)
+      }
       socket.close()
     }, end - Date.now())
     socket.onclose = () => {
@@ -104,7 +118,7 @@ export function handleSummary({ metrics }) {
     `${BASE}: ${people.length} people, ${TABS} connection(s) each, a message every ${EVERY} s each, for ${HOLD} s`,
     `connections      ${value('connections_opened', 'count')} opened of ${people.length * TABS}, ${value('connections_lost', 'count')} lost`,
     `messages         ${tried} sent (${(tried / (RAMP / 2 + HOLD)).toFixed(1)} per second), ${value('sends_failed', 'passes')} refused or failed`,
-    `pushed           ${value('messages_received', 'count')} received, ${value('missed', 'count')} missing in between`,
+    `pushed           ${value('messages_received', 'count')} received, ${value('missed', 'count')} missing, ${value('loaded_instead', 'count')} loaded on connecting instead`,
     `time to ready    ${ms('time_to_ready')}`,
     `time to confirm  ${ms('time_to_confirm')}`,
     `time to deliver  ${ms('time_to_deliver')}`,

@@ -18,7 +18,8 @@ indicators, online status, and rate limits shared by both instances; image and P
 S3-compatible store with short-lived download links; and full-text search. Of step 7, the public demo is
 done: a private sample workspace for each visitor, with teammates who type and answer. It works on phones
 too. Prometheus and a Grafana dashboard show connections, messages, delivery times and errors of both
-instances. A [load test](load/README.md) with k6 is ready to run against the server. Every push to `main` that passes the tests is deployed to a server
+instances. A [load test](load/README.md) with k6 has run against the server
+([results](#load-test)). Every push to `main` that passes the tests is deployed to a server
 ([runbook](docs/engineering/DEPLOYMENT.md)).
 
 ## Stack
@@ -47,6 +48,29 @@ docker compose --env-file infrastructure/.env.stack \
   -f infrastructure/compose.prod.yaml -f infrastructure/compose.stack.yaml up -d --build --wait
 node infrastructure/failover-check.mjs
 ```
+
+## Load test
+
+Measured on 2026-12-27 against the live site: one server with 4 ARM cores and 8 GB of memory, which also runs another project.
+[k6](load/README.md) ran on a laptop and reached it over the internet. 200 people in 10 teams, each with 5 open connections, wrote to
+their team about every 5 seconds, for 3 minutes after a ramp of one minute.
+
+| | Result |
+|---|---|
+| Connections | 1000 opened, 0 lost |
+| Messages | 8456 sent (40 per second), 0 refused or failed |
+| Pushed to connections | 801,151 copies, 0 missing |
+
+| Time | p50 | p95 | p99 |
+|---|---|---|---|
+| Sending until confirmed, seen from the laptop | 176 ms | 198 ms | 216 ms |
+| Sending until received on a connection, seen from the laptop | 173 ms | 193 ms | 211 ms |
+| Commit until written to a connection on the other instance, on the server | 3 ms | 9 ms | 19 ms |
+
+About 150 ms of the first two rows is the network: that is what one round trip between the laptop and the server took. The server's CPU was
+about 87 % busy, mostly in the two proxies and not in the apps, so 1000 connections at this rate are near what this server can do.
+
+![The dashboard during the load test](docs/images/load-test-dashboard.png)
 
 ## Tests
 

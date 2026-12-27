@@ -48,6 +48,10 @@ to the server and back. All readings come from one computer's clock. The dashboa
 
 A message that is missing at the very end can't be noticed, only a hole between two that arrived.
 
+"Loaded on connecting instead" is no loss. Two messages may overtake each other just while somebody connects,
+and then one is not pushed to them. The app loads the latest messages when its connection is ready, and so
+does the test: only a message that came neither way counts as missing.
+
 ## 3. Clean up
 
 Deletes the test's workspaces, messages, sign-ins and accounts, and nothing else:
