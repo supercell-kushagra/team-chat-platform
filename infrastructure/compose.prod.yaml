@@ -157,10 +157,9 @@ services:
     image: ghcr.io/supercell-kushagra/team-chat-web:${IMAGE_TAG}
     restart: unless-stopped
     depends_on: [app-1, app-2]
-    environment:
-      # Go cleans up in time instead of running into the container's limit.
-      GOMEMLIMIT: 150MiB
-    mem_limit: 192m
+    # Every open connection holds 64 KB here. With 192 MB, 1000 of them left so little room that Caddy spent
+    # 90 % of its CPU time looking for memory to free (D37). It stays under 90 % of this limit by itself.
+    mem_limit: 384m
     logging: *logging
     networks:
       internal:

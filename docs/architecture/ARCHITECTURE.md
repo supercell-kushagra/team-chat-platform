@@ -416,7 +416,7 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
   | Grafana | 256 MB |
   | Redis | 128 MB |
   | object store | 128 MB |
-  | web | 192 MB |
+  | web | 384 MB |
 
 - **CI/CD** as in project 1: tests on every push; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
 - **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy. Old and new versions share the database meanwhile, so every migration must work with the previous version's code.
@@ -469,6 +469,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D34 | 20 new channels per hour and user (§9) | Approved (2026-12-26) |
 | D35 | Grafana 12.4, not 13: with 192 MB, version 13 never finished starting and used all cores (measured) | 2026-12-26 |
 | D36 | App containers get 768 MB, half of it for the Java heap, and `MALLOC_ARENA_MAX=2`; the web container 192 MB. With 1000 connections the earlier 640 MB and 64 MB were used up (measured locally) | 2026-12-26 |
+| D37 | The web container gets 384 MB instead of 192, and the shared Caddy 512 instead of 256. Each holds 64 KB per open connection. With 1000 connections the smaller limits were never exceeded, but Go's garbage collector took 90 % of their CPU time (measured locally: 262 % and 179 % of a core before, 16 % and 14 % after) | 2026-12-27 |
 
 ---
 
