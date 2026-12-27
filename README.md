@@ -10,13 +10,13 @@ The focus is delivery guarantees that hold across two app instances: a confirmed
 lost, never duplicated and appears in the same order for everyone, and a client that drops its
 connection catches up on exactly what it missed. See [the architecture](docs/architecture/ARCHITECTURE.md).
 
-**Status:** in development. Steps 1–6 of 8 are done: accounts and sessions; workspaces, invite links, public
+**Status:** in development. Steps 1–7 of 8 are done: accounts and sessions; workspaces, invite links, public
 and private channels, direct messages, and sending, editing and deleting messages with gapless numbering and
 duplicate protection; live delivery over WebSocket with gap detection, catch-up after a disconnect and
 automatic reconnect; two app instances connected through Redis pub/sub, with failover; unread counts, typing
 indicators, online status, and rate limits shared by both instances; image and PDF attachments in an
-S3-compatible store with short-lived download links; and full-text search. Of step 7, the public demo is
-done: a private sample workspace for each visitor, with teammates who type and answer. It works on phones
+S3-compatible store with short-lived download links; and full-text search. There is a
+public demo: a private sample workspace for each visitor, with teammates who type and answer. It works on phones
 too. Prometheus and a Grafana dashboard show connections, messages, delivery times and errors of both
 instances. A [load test](load/README.md) with k6 has run against the server
 ([results](#load-test)). Every push to `main` that passes the tests is deployed to a server
@@ -58,17 +58,26 @@ their team about every 5 seconds, for 3 minutes after a ramp of one minute.
 | | Result |
 |---|---|
 | Connections | 1000 opened, 0 lost |
-| Messages | 8456 sent (40 per second), 0 refused or failed |
-| Pushed to connections | 801,151 copies, 0 missing |
+| Messages | 8381 sent (40 per second), 0 refused or failed |
+| Pushed to connections | 798,445 copies, 0 missing |
+| CPU of the server | about a third busy |
 
 | Time | p50 | p95 | p99 |
 |---|---|---|---|
-| Sending until confirmed, seen from the laptop | 176 ms | 198 ms | 216 ms |
-| Sending until received on a connection, seen from the laptop | 173 ms | 193 ms | 211 ms |
-| Commit until written to a connection on the other instance, on the server | 3 ms | 9 ms | 19 ms |
+| Sending until confirmed, seen from the laptop | 165 ms | 206 ms | 629 ms |
+| Sending until received on a connection, seen from the laptop | 164 ms | 202 ms | 414 ms |
+| Handling a send, in the app | 10 ms | 20 ms | 31 ms |
+| Commit until written to a connection on the other instance, in the app | 2 ms | 8 ms | 15 ms |
 
-About 150 ms of the first two rows is the network: that is what one round trip between the laptop and the server took. The server's CPU was
-about 87 % busy, mostly in the two proxies and not in the apps, so 1000 connections at this rate are near what this server can do.
+About 150 ms of the first two rows is one round trip between the laptop and the server.
+
+Earlier runs found two problems that no other test had shown:
+
+- **The server's CPU was 87 % busy, mostly in the two proxies**, although their memory limits were never exceeded. Each open
+  connection holds 64 KB in them, which left so little room that Go's garbage collector ran without a break. Twice the memory
+  brought the server down to about 35 %.
+- **1 of 8389 sends failed with a 502.** The proxy kept unused connections to the apps longer than the apps did, and sent a request on one that
+  was just closing. It now lets go first.
 
 ![The dashboard during the load test](docs/images/load-test-dashboard.png)
 
