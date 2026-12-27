@@ -406,7 +406,7 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
 
 - Same server as project 1, own directory `/srv/team-chat`, own Docker network, own PostgreSQL container. Only the edge Caddy publishes ports.
 - The edge Caddyfile (kept in project 1's repository) gets a block for `chat.kushagrarawat.dev`. DNS needs one `A` record for `chat` (done by the developer at Porkbun).
-- Memory limits (about 2.8 GB in total; 6.2 GB was free on 2026-12-23):
+- Memory limits (about 3.0 GB in total; 6.2 GB was free on 2026-12-23):
 
   | Container | Limit |
   |---|---|
@@ -470,6 +470,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D35 | Grafana 12.4, not 13: with 192 MB, version 13 never finished starting and used all cores (measured) | 2026-12-26 |
 | D36 | App containers get 768 MB, half of it for the Java heap, and `MALLOC_ARENA_MAX=2`; the web container 192 MB. With 1000 connections the earlier 640 MB and 64 MB were used up (measured locally) | 2026-12-26 |
 | D37 | The web container gets 384 MB instead of 192, and the shared Caddy 512 instead of 256. Each holds 64 KB per open connection. With 1000 connections the smaller limits were never exceeded, but Go's garbage collector took 90 % of their CPU time (measured locally: 262 % and 179 % of a core before, 16 % and 14 % after) | 2026-12-27 |
+| D38 | The web container's Caddy closes an unused connection to an app after 30 s. Tomcat does it after 60 s and Caddy's default is 2 minutes, so a request could be sent on a connection that was just closing: 1 of 8389 sends got a 502 that way in a load test. Caddy doesn't repeat a POST by itself; the client does, with the same message ID | 2026-12-27 |
 
 ---
 

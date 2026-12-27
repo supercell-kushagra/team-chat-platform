@@ -27,6 +27,12 @@
 		health_uri /actuator/health/readiness
 		health_interval 2s
 		health_timeout 2s
+
+		# Tomcat closes a connection that was unused for 60 s. Caddy must let go of it earlier (its default
+		# is 2 minutes), or a request sent at that very moment gets a 502.
+		transport http {
+			keepalive 30s
+		}
 	}
 }
 
