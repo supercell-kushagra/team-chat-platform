@@ -65,6 +65,7 @@ expect_metrics() {
 if compose up -d --wait --wait-timeout 150 --pull missing \
   && expect 200 /actuator/health/readiness \
   && expect 200 / \
+  && expect 404 /assets/from-an-old-release.js \
   && expect 401 /api/auth/me \
   && expect 404 /actuator/prometheus \
   && expect 403 /files/unsigned \
