@@ -60,14 +60,14 @@ Why not microservices: same reason as project 1. One developer, one database, in
 | `attachment` | `attachment`, the object store bucket | Upload checks, storage, download links, clean-up |
 | `realtime` | Redis channel `chat:events`, `presence:*` keys | WebSocket endpoint, connection registry, Redis bridge, presence, typing |
 | `demo` | `demo_workspace`, `demo_person`, `demo_event` | Demo workspaces, sample teammates' scripted activity, 24-hour clean-up |
-| platform | (none) | Rate limiter (Redis), security config, metrics, clock, IDs |
+| `common` | (none) | Rate limiter (Redis), security config, metrics, clock, IDs |
 
 Rules, as in project 1:
 
 - Each table has one owning module. Other modules call its `api` package and refer to rows by ID only.
 - `realtime` depends on nothing business-related. Business modules publish events through a small `LiveEvents` interface in `realtime.api`, so the business code never touches WebSockets or Redis directly.
 - `messaging` asks `conversation.api` for membership and recipients. It never queries `conversation_member` itself.
-- ArchUnit tests enforce these rules.
+- ArchUnit tests enforce the dependencies between modules: only `api` packages are used from outside, there are no cycles, and `realtime` depends on no business module. They can't see table names inside SQL, so which module may query a table is a rule kept by review.
 
 ---
 
@@ -76,7 +76,7 @@ Rules, as in project 1:
 Primary keys are UUIDs generated in the application (as in project 1).
 
 ```
-app_user            id, email (unique, case-insensitive), name, password_hash, is_demo
+app_user            id, email (unique, case-insensitive), display_name, password_hash, is_demo
 workspace           id, name, owner_id, is_demo, created_at
 workspace_member    (workspace_id, user_id) PK, role OWNER|MEMBER
 invite              id, workspace_id, token_hash, expires_at, revoked_at
@@ -88,7 +88,7 @@ message             id, conversation_id, seq, change_seq, sender_id, client_mess
                     body, edited_at, deleted_at, created_at, search_vector
                     UNIQUE (conversation_id, seq)
                     UNIQUE (sender_id, client_message_id)
-                    INDEX  (conversation_id, change_seq)
+                    UNIQUE (conversation_id, change_seq)
 attachment          id, uploader_id, conversation_id, message_id (null until sent),
                     object_key, file_name, content_type, size_bytes,
                     position, created_at, removed_at
@@ -151,12 +151,18 @@ Edit and delete take the same lock and bump only `last_change_seq`.
 
 **Who may change a message (D29).** Only the sender can edit, and not in an archived channel. The sender can delete, and in a channel the workspace owner can too, both also when it is archived. Files count against the workspace's storage until their message is deleted (§10), so otherwise the files of an archived channel or of a removed member would take up space for ever. In a direct message only the sender can delete.
 
-**Lock order (D17).** Every write takes the conversation row lock before any other row lock. A send
-also takes a shared lock on the sender's membership row (so a removal can't complete mid-send) and
-later updates that row (read position). If the conversation lock were skipped, two sends by one user
-would deadlock: one holding the counter row and waiting for the membership row, the other holding a
-shared lock on the membership row and waiting for the counter row. The step 2 "remove the lock"
-drill produced exactly that. With the conversation lock first, writers queue in one place.
+**Lock order (D17).** Sending, editing and deleting a message take the conversation row lock before any
+other row lock. A send also takes a shared lock on the sender's membership row (so a removal can't
+complete mid-send) and later updates that row (read position). If the conversation lock were skipped,
+two sends by one user would deadlock: one holding the counter row and waiting for the membership row,
+the other holding a shared lock on the membership row and waiting for the counter row. The step 2
+"remove the lock" drill produced exactly that. With the conversation lock first, writers queue in one
+place.
+
+Other writes don't need that lock. Marking as read and leaving change only the member's own row.
+Removing someone from the workspace deletes their workspace membership, then their conversation
+memberships. Joining a conversation takes a shared lock on the workspace membership first, so it can't overlap with a
+removal.
 
 **Joining waits for a send in progress.** Joining a channel marks everything before as read, so it reads
 the newest message number and inserts the member in one statement, with `FOR KEY SHARE` on the
@@ -236,7 +242,7 @@ Each conversation has a queue in the browser. It sends one message at a time, in
 
 ### Frames and endpoint (step 3, D14)
 
-`GET /ws?workspaceId=…`: same-origin only (403), signed in (401), workspace member (404), else upgraded. Frames are JSON text, `{"type": …, "data": …}`:
+`GET /ws?workspaceId=…`: same-origin only (403), signed in (401), a valid workspace ID (400), workspace member (404), else upgraded. Frames are JSON text, `{"type": …, "data": …}`:
 
 | Type | Data | Meaning |
 |---|---|---|
@@ -249,7 +255,7 @@ Each conversation has a queue in the browser. It sends one message at a time, in
 | `typing` | `{conversationId, userId}` | Hide after 5 s |
 | `read.updated` | `{conversationId, lastReadSeq}` | You read up to here, perhaps in another tab |
 
-The client sends only `heartbeat` (the answer to `ping`) and `typing` with `{conversationId}`; anything else is ignored. Close codes: 1012 on shutdown (reconnect), 4408 when pings go unanswered (reconnect), 4401 when the sign-in session has ended (don't reconnect). Each instance re-checks its connections' sessions every minute, which covers both sign-out and expiry.
+The client sends only `heartbeat` (the answer to `ping`) and `typing` with `{conversationId}`; anything else is ignored. Close codes: 1012 on shutdown (reconnect), 4408 when pings go unanswered (reconnect), 4401 when the sign-in session has ended (don't reconnect), 1011 when a write failed or took too long (reconnect; see slow clients). Each instance re-checks its connections' sessions every minute, which covers both sign-out and expiry.
 
 Live events are sent after commit on virtual threads, not on the request thread, so the sender's response never waits for other people's sockets.
 
@@ -274,9 +280,9 @@ Measured on the developer's laptop with one instance, the longest a healthy clie
 
 ## 7. Read positions and unread counts
 
-- `last_read_seq` per member and conversation. Marking read is `UPDATE … SET last_read_seq = GREATEST(last_read_seq, :seq)`. Two tabs sending read marks out of order can never move it backwards.
+- `last_read_seq` per member and conversation. Marking read is `UPDATE … SET last_read_seq = :seq WHERE … AND last_read_seq < :seq`. Two tabs sending read marks out of order can never move it backwards, and the number of changed rows says whether it moved at all.
 - Unread count = messages after `last_read_seq`, not deleted, not sent by you. It's computed when the sidebar loads (indexed, capped at "99+"), in the same `REPEATABLE READ` snapshot as `last_message_seq`. The client then adds live messages numbered above that, so none is counted twice, and reloads the sidebar if a number stays missing. The conversation module asks for the counts through its own `UnreadCounts` interface, which messaging implements, so the dependency still runs one way.
-- Marking read publishes a `read.updated` event to the same user's other tabs (PRD 3.7).
+- If the position moved, marking read publishes a `read.updated` event to the same user's tabs (PRD 3.7).
 
 ---
 
@@ -334,7 +340,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 
 | Job | Every | Made safe by |
 |---|---|---|
-| Presence sweep | 15 s | `ZREM` result: only one instance wins each removal (§8) |
+| Presence sweep | 15 s | A Lua script that finds and removes old entries in one step: only the instance whose run removed an entry announces it (§8) |
 | Demo activity (sample teammates reply and type) | 1 s | Due rows claimed with `SELECT … FOR UPDATE SKIP LOCKED`: each instance takes different rows, none is done twice |
 | Demo workspace clean-up (24 h) | 10 min | Same `SKIP LOCKED` claim per demo |
 | File clean-up: unsent uploads, files of deleted messages | 1 min | Same `SKIP LOCKED` claim |
@@ -348,7 +354,7 @@ Both instances run the same scheduled jobs, so each job must be safe when both r
 - **Sessions:** Spring Session JDBC, HttpOnly + Secure + SameSite cookie, CSRF on every REST write, session ID changed at sign-in, same response for unknown email and wrong password. All the same as project 1.
 - **Passwords:** BCrypt reads at most 72 bytes, so a longer password is refused (400). The check counts bytes, not letters: a Hindi letter is three.
 - **WebSocket handshake:** it is a normal HTTP request, so the session cookie authenticates it. Browsers don't apply CSRF tokens to WebSocket handshakes, and a malicious site *can* open a WebSocket to us with the user's cookie ("cross-site WebSocket hijacking"). So the server **accepts the handshake only when the `Origin` header is our own site**. A test proves a foreign origin is refused.
-- **Session end:** signing out publishes an event that closes that session's sockets on whichever instance holds them. Each instance also re-checks its connections' sessions every few minutes and closes any that have expired.
+- **Session end:** signing out or expiry doesn't close a WebSocket by itself. Each instance re-checks its connections' sessions every minute and closes those whose session is gone (4401). So another tab that was open at sign-out can receive live events for up to about a minute more. REST requests are refused at once.
 - **Authorisation on every path:** history, catch-up, search, attachment links and live events all check current membership. Another workspace's or private channel's resources are 404 (PRD 5.4).
 - **Message text is never HTML:** React renders text, and links are built from detected URLs with `rel="noopener noreferrer"`. No `dangerouslySetInnerHTML`. Only `http://` and `https://` addresses become links. One with a user name in it stays text, because `https://bank.example@evil.example` opens the second site. A link is always drawn left to right, on its own: otherwise an invisible character earlier in the message could turn it around, so that it reads as another site.
 - **Uploads:** size and real type are checked server-side, files are served with their checked content type, and `Content-Disposition: attachment` is used for PDFs. The web Caddy adds `nosniff` and a sandboxing `Content-Security-Policy` to `/files/*`, passes on only GET, and strips our session cookie before the request reaches the store.
@@ -418,7 +424,7 @@ internal network: app-1, app-2, postgres, redis, object store, prometheus, grafa
   | object store | 128 MB |
   | web | 384 MB |
 
-- **CI/CD** as in project 1: tests on every push; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
+- **CI/CD** as in project 1: tests on every pull request and every push to `main`; on `main`, ARM images built on an ARM runner and pushed to GitHub Container Registry, deployed over SSH with `deploy.sh <sha>`, then smoke-tested over HTTPS.
 - **Deploy without dropping everyone:** `deploy.sh` restarts `app-1`, waits until it is healthy, then restarts `app-2`. Users on each instance reconnect to the other and catch up. This is the failover path (§6) used on every deploy. Old and new versions share the database meanwhile, so every migration must work with the previous version's code.
 
 ---
@@ -449,7 +455,7 @@ Kafka (PostgreSQL is the ordered log; Redis carries live hints), STOMP and an ex
 | D14 | Frame formats: decided in step 3 (§6). No state library: React state plus a small sync class per conversation | Approved (step 3) |
 | D15 | Plain SQL (`JdbcClient`) in workspace, conversation and messaging; JPA stays in identity | Approved (step 2) |
 | D16 | Workspace changes reach the conversation module as synchronous in-transaction events | Approved (step 2) |
-| D17 | Lock order for every write: conversation row first, then membership rows | Approved (step 2) |
+| D17 | Lock order for message writes (send, edit, delete): conversation row first, then membership rows | Approved (step 2) |
 | D18 | Server sends `ready` after registering a connection; clients catch up only after it | Approved (step 3) |
 | D19 | Clients wait 1 s for a missing change number before fetching; display and cursor are tracked separately | Approved (step 3) |
 | D20 | Redis may be down at any time, start-up included: the subscription is retried in the background, publishes fail at once instead of queueing, reconnects are tried at least every 2 s | Approved (step 4) |
